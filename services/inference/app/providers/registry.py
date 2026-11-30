@@ -3,6 +3,9 @@ from dataclasses import dataclass
 
 from app.config import InferenceSettings
 from app.providers.base import STTProvider, TTSProvider, VADProvider
+from app.providers.faster_whisper_stt import FasterWhisperSTTProvider
+from app.providers.omnivoice_tts import OmniVoiceTTSProvider
+from app.providers.silero_vad import SileroVADProvider
 from app.providers.stubs import StubSTTProvider, StubTTSProvider, StubVADProvider
 
 
@@ -19,22 +22,34 @@ TTSFactory = Callable[[InferenceSettings], TTSProvider]
 
 _VAD_REGISTRY: dict[str, VADFactory] = {
     "stub": lambda s: StubVADProvider(name="stub", device=s.vad_device),
-    # Scaffolding placeholder until Milestone 4 wires Silero VAD.
-    "silero": lambda s: StubVADProvider(name="silero", device=s.vad_device),
+    "silero": lambda s: SileroVADProvider(
+        device=s.vad_device,
+        threshold=s.vad_threshold,
+    ),
 }
 
 _STT_REGISTRY: dict[str, STTFactory] = {
     "stub": lambda s: StubSTTProvider(name="stub", device=s.stt_device, model=s.stt_model),
-    # Scaffolding placeholder until Milestone 4 wires Faster-Whisper.
-    "faster-whisper": lambda s: StubSTTProvider(
-        name="faster-whisper", device=s.stt_device, model=s.stt_model
+    "faster-whisper": lambda s: FasterWhisperSTTProvider(
+        model=s.stt_model,
+        device=s.stt_device,
+        compute_type=s.stt_compute_type,
+        default_language=s.stt_language,
     ),
 }
 
 _TTS_REGISTRY: dict[str, TTSFactory] = {
-    "stub": lambda s: StubTTSProvider(name="stub", device=s.tts_device),
-    # Scaffolding placeholder until Milestone 4 wires OmniVoice.
-    "omnivoice": lambda s: StubTTSProvider(name="omnivoice", device=s.tts_device),
+    "stub": lambda s: StubTTSProvider(
+        name="stub",
+        device=s.tts_device,
+        sample_rate=s.tts_sample_rate,
+    ),
+    "omnivoice": lambda s: OmniVoiceTTSProvider(
+        model_id=s.tts_model,
+        device=s.tts_device,
+        sample_rate=s.tts_sample_rate,
+        default_voice=s.tts_default_voice,
+    ),
 }
 
 

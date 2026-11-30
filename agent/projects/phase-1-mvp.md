@@ -1,6 +1,6 @@
 # Phase 1 — MVP Voice & Text Assistant / RP Companion
 
-- **Status:** In Progress (Milestone 3 Done — Milestone 4 Ready)
+- **Status:** In Progress (Milestone 4 Done — Milestone 5 Ready)
 - **Architecture Reference:** [project_architecture_phase_1_blueprint.md](../references/project_architecture_phase_1_blueprint.md)
 
 ## Goal
@@ -17,10 +17,10 @@ Deliver a working, low-latency local voice and text chat loop with SQLite persis
    - [x] OpenAI-compatible LLM streaming adapter in `apps/server`.
    - [x] Role prompt builder (`concise` guardrails vs `unrestricted` RP mode).
    - [x] SolidJS 2.0 chat UI with inline editing, "Regenerate from here", and Role Manager drawer.
-4. **Python ML Inference Sidecar (`services/inference`)** *(create `phase-1-inference.md` when starting)*
-   - [ ] Silero VAD adapter (`/vad`).
-   - [ ] Faster-Whisper STT adapter (`/stt`).
-   - [ ] OmniVoice TTS adapter (`/tts`) with sentence-level streaming output.
+4. **Python ML Inference Sidecar (`services/inference`)** — [phase-1-inference.md](phase-1-inference.md)
+   - [x] Silero VAD adapter (`/vad`).
+   - [x] Faster-Whisper STT adapter (`/stt`).
+   - [x] OmniVoice TTS adapter (`/tts`) with sentence-level streaming output.
 5. **Real-Time Voice Pipeline & Barge-In (`apps/web` + `apps/server`)** *(create `phase-1-voice-pipeline.md` when starting)*
    - [ ] Browser 16kHz PCM WebAudio Worklet + Mic On/Off toggle.
    - [ ] WebSocket `/ws/session/:conversationId` audio ingestion -> VAD/STT -> LLM -> sentence-chunked TTS -> browser audio queue.
