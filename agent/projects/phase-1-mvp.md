@@ -1,6 +1,6 @@
 # Phase 1 — MVP Voice & Text Assistant / RP Companion
 
-- **Status:** In Progress (Milestone 1 Ready)
+- **Status:** In Progress (Milestone 2 Done — Milestone 3 Ready)
 - **Architecture Reference:** [project_architecture_phase_1_blueprint.md](../references/project_architecture_phase_1_blueprint.md)
 
 ## Goal
@@ -8,11 +8,11 @@ Deliver a working, low-latency local voice and text chat loop with SQLite persis
 
 ## Milestones (Aligned with Blueprint Kickoff Checklist)
 1. **Scaffolding & Shared Contracts** — [phase-1-scaffolding.md](phase-1-scaffolding.md)
-   - [ ] Bun monorepo (`packages/shared`, `apps/server`, `apps/web`) + Python FastAPI sidecar (`services/inference`) + root config.
-2. **SQLite Database & CRUD API (`apps/server`)** *(create `phase-1-database.md` when starting)*
-   - [ ] Drizzle schema (`roles`, `conversations`, `messages`) on `bun:sqlite`.
-   - [ ] Startup seed for default roles (`Concise Assistant`, `Open RP Companion`).
-   - [ ] REST CRUD endpoints + message editing & delete/truncate-after-message support.
+   - [x] Bun monorepo (`packages/shared`, `apps/server`, `apps/web`) + Python FastAPI sidecar (`services/inference`) + root config.
+2. **SQLite Database & CRUD API (`apps/server`)** — [phase-1-database.md](phase-1-database.md)
+   - [x] Drizzle schema (`roles`, `conversations`, `messages`) on `bun:sqlite`.
+   - [x] Startup seed for default roles (`Concise Assistant`, `Open RP Companion`).
+   - [x] REST CRUD endpoints + message editing & delete/truncate-after-message support.
 3. **Text-Only Streaming Chat & Role Manager (`apps/web` + `apps/server`)** *(create `phase-1-text-chat.md` when starting)*
    - [ ] OpenAI-compatible LLM streaming adapter in `apps/server`.
    - [ ] Role prompt builder (`concise` guardrails vs `unrestricted` RP mode).

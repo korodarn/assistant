@@ -17,3 +17,27 @@ export interface Message {
   isEdited: boolean;
   createdAt: number;
 }
+
+export interface CreateConversationInput {
+  roleId: string;
+  title?: string;
+}
+
+export interface UpdateConversationInput {
+  roleId?: string;
+  title?: string;
+}
+
+export interface CreateMessageInput {
+  sender: MessageSender;
+  content: string;
+  audioUrl?: string | null;
+}
+
+export interface UpdateMessageInput {
+  content: string;
+}
+
+export interface TruncateMessagesResult {
+  deletedCount: number;
+}

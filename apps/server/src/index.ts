@@ -1,41 +1,18 @@
+import { createApp } from './app.ts';
 import { loadConfig } from './config.ts';
+import { createDatabase } from './db/client.ts';
+import { seedDefaultRoles } from './db/seed.ts';
 
 const config = loadConfig();
+const { db } = createDatabase(config.databaseUrl);
+seedDefaultRoles(db);
 
-function buildCorsHeaders(origin: string): HeadersInit {
-  return {
-    'Access-Control-Allow-Origin': origin,
-    'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-  };
-}
+const app = createApp({ config, db });
 
 const server = Bun.serve({
   hostname: config.host,
   port: config.port,
-  fetch(req) {
-    const url = new URL(req.url);
-    const corsHeaders = buildCorsHeaders(config.corsOrigin);
-
-    if (req.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: corsHeaders });
-    }
-
-    if (req.method === 'GET' && url.pathname === '/health') {
-      return Response.json(
-        {
-          status: 'ok',
-          service: 'server',
-        },
-        { headers: corsHeaders },
-      );
-    }
-
-    return Response.json(
-      { error: 'Not Found', path: url.pathname },
-      { status: 404, headers: corsHeaders },
-    );
-  },
+  fetch: app.fetch,
 });
 
 console.log(`Server listening on http://${server.hostname}:${server.port}`);
