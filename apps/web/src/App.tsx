@@ -10,6 +10,7 @@ import type {
 import { ConversationSidebar } from './components/ConversationSidebar.tsx';
 import { MessageItem } from './components/MessageItem.tsx';
 import { RoleManagerDrawer } from './components/RoleManagerDrawer.tsx';
+import { AudioPlaybackQueue } from './lib/audio-player.ts';
 import {
   createConversation,
   createRole,
@@ -25,6 +26,37 @@ import {
   updateMessage,
   updateRole,
 } from './lib/api.ts';
+import { VoiceSessionClient } from './lib/voice-session.ts';
+
+function statusBadgeStyle(status: PipelineStatus): { pill: string; dot: string } {
+  switch (status) {
+    case 'listening':
+      return {
+        pill: 'border-rose-500/40 bg-rose-500/10 text-rose-300',
+        dot: 'animate-pulse bg-rose-400',
+      };
+    case 'transcribing':
+      return {
+        pill: 'border-amber-500/40 bg-amber-500/10 text-amber-300',
+        dot: 'animate-pulse bg-amber-400',
+      };
+    case 'thinking':
+      return {
+        pill: 'border-sky-500/30 bg-sky-500/10 text-sky-300',
+        dot: 'animate-pulse bg-sky-400',
+      };
+    case 'speaking':
+      return {
+        pill: 'border-violet-500/40 bg-violet-500/10 text-violet-300',
+        dot: 'animate-pulse bg-violet-400',
+      };
+    default:
+      return {
+        pill: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300',
+        dot: 'bg-emerald-400',
+      };
+  }
+}
 
 export function App() {
   const [roles, setRoles] = createSignal<RoleCard[]>([]);
@@ -38,7 +70,11 @@ export function App() {
   const [sidebarOpen, setSidebarOpen] = createSignal(false);
   const [roleDrawerOpen, setRoleDrawerOpen] = createSignal(false);
   const [loadingInitial, setLoadingInitial] = createSignal(true);
+  const [micActive, setMicActive] = createSignal(false);
+  const [ttsMuted, setTtsMuted] = createSignal(false);
 
+  const audioPlayer = new AudioPlaybackQueue();
+  let voiceSession: VoiceSessionClient | null = null;
   let activeAbort: AbortController | null = null;
   let messagesEndRef: HTMLDivElement | undefined;
 
@@ -52,7 +88,9 @@ export function App() {
     return roles().find((r) => r.id === conv.roleId) ?? roles()[0] ?? null;
   });
 
-  const isBusy = createMemo(() => status() !== 'idle');
+  const isBusy = createMemo(
+    () => status() === 'transcribing' || status() === 'thinking' || status() === 'speaking',
+  );
 
   const streamingMessage = createMemo<Message | null>(() => {
     const text = streamingText();
@@ -111,13 +149,22 @@ export function App() {
     return () => {
       cancelled = true;
       activeAbort?.abort();
+      voiceSession?.disconnect();
+      audioPlayer.dispose();
     };
   });
 
-  // Load messages whenever the active conversation changes.
+  // Load messages and connect WebSocket voice session whenever the active conversation changes.
   createEffect(
     () => activeConversationId(),
     (convId) => {
+      voiceSession?.disconnect();
+      voiceSession = null;
+      setMicActive(false);
+      setStreamingText('');
+      setStatus('idle');
+      audioPlayer.stop();
+
       if (!convId) {
         setMessages([]);
         return;
@@ -137,8 +184,85 @@ export function App() {
         }
       })();
 
+      const client = new VoiceSessionClient(convId, {
+        onStatus: (nextStatus) => {
+          if (cancelled || activeConversationId() !== convId) return;
+          setStatus(nextStatus);
+        },
+        onTranscriptFinal: (messageId, text) => {
+          if (cancelled || activeConversationId() !== convId) return;
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: messageId,
+              conversationId: convId,
+              sender: 'user',
+              content: text,
+              audioUrl: null,
+              isEdited: false,
+              createdAt: Date.now(),
+            },
+          ]);
+          void refreshConversations();
+        },
+        onLlmToken: (_messageId, token) => {
+          if (cancelled || activeConversationId() !== convId) return;
+          setStreamingText((prev) => prev + token);
+        },
+        onLlmDone: (messageId, content) => {
+          if (cancelled || activeConversationId() !== convId) return;
+          const finalContent = content ?? streamingText();
+          setStreamingText('');
+          if (finalContent.length > 0) {
+            setMessages((prev) =>
+              prev.some((m) => m.id === messageId)
+                ? prev
+                : [
+                    ...prev,
+                    {
+                      id: messageId,
+                      conversationId: convId,
+                      sender: 'assistant',
+                      content: finalContent,
+                      audioUrl: null,
+                      isEdited: false,
+                      createdAt: Date.now(),
+                    },
+                  ],
+            );
+          }
+          void refreshConversations();
+        },
+        onCancelled: () => {
+          if (cancelled || activeConversationId() !== convId) return;
+          audioPlayer.stop();
+          setStreamingText('');
+        },
+        onTtsAudio: (event) => {
+          if (cancelled || activeConversationId() !== convId || ttsMuted()) return;
+          audioPlayer.enqueueBase64(event.dataBase64, event.mimeType, event.sampleRate);
+        },
+        onError: (err) => {
+          if (cancelled || activeConversationId() !== convId) return;
+          setErrorBanner(`${err.code}: ${err.message}`);
+        },
+        onClose: () => {
+          if (!cancelled && voiceSession === client) {
+            setMicActive(false);
+          }
+        },
+      });
+      voiceSession = client;
+      void client.connect().catch(() => {
+        // WS may not be available in degraded mode; text SSE fallback remains usable.
+      });
+
       return () => {
         cancelled = true;
+        client.disconnect();
+        if (voiceSession === client) {
+          voiceSession = null;
+        }
       };
     },
   );
@@ -223,11 +347,64 @@ export function App() {
     if (!text || !convId || isBusy()) return;
 
     setComposer('');
+    setErrorBanner(null);
+
+    if (voiceSession?.isConnected) {
+      setStreamingText('');
+      voiceSession.sendText(text, !ttsMuted());
+      return;
+    }
+
     await runChatStream(convId, text);
   };
 
   const handleStop = () => {
+    audioPlayer.stop();
     activeAbort?.abort();
+    voiceSession?.cancel('user_stop');
+    setStreamingText('');
+  };
+
+  const handleToggleMic = async () => {
+    const convId = activeConversationId();
+    if (!convId) return;
+
+    if (micActive()) {
+      voiceSession?.stopMic();
+      setMicActive(false);
+      return;
+    }
+
+    setErrorBanner(null);
+    if (isBusy()) {
+      audioPlayer.stop();
+      activeAbort?.abort();
+      voiceSession?.cancel('barge_in');
+      setStreamingText('');
+    }
+
+    try {
+      if (!voiceSession) {
+        setErrorBanner('Voice session is not initialized yet');
+        return;
+      }
+      await voiceSession.startMic(!ttsMuted());
+      setMicActive(true);
+    } catch (err) {
+      setMicActive(false);
+      setErrorBanner(
+        err instanceof Error ? `Microphone error: ${err.message}` : 'Failed to start microphone',
+      );
+    }
+  };
+
+  const handleToggleMuteTts = () => {
+    const nextMuted = !ttsMuted();
+    setTtsMuted(nextMuted);
+    if (nextMuted) {
+      audioPlayer.stop();
+    }
+    voiceSession?.setTtsEnabled(!nextMuted);
   };
 
   const handleSelectConversation = (id: string) => {
@@ -395,19 +572,24 @@ export function App() {
 
           <div class="flex items-center gap-2.5">
             <span
-              class={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium ${
-                status() === 'thinking'
-                  ? 'border-sky-500/30 bg-sky-500/10 text-sky-300'
-                  : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-              }`}
+              class={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium capitalize ${statusBadgeStyle(status()).pill}`}
             >
-              <span
-                class={`h-2 w-2 rounded-full ${
-                  status() === 'thinking' ? 'animate-pulse bg-sky-400' : 'bg-emerald-400'
-                }`}
-              />
+              <span class={`h-2 w-2 rounded-full ${statusBadgeStyle(status()).dot}`} />
               {status()}
             </span>
+
+            <button
+              type="button"
+              onClick={handleToggleMuteTts}
+              title={ttsMuted() ? 'Unmute spoken TTS replies' : 'Mute spoken TTS replies'}
+              class={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                ttsMuted()
+                  ? 'border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20'
+                  : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
+              }`}
+            >
+              {ttsMuted() ? 'TTS Muted' : 'TTS On'}
+            </button>
 
             <button
               type="button"
@@ -499,6 +681,20 @@ export function App() {
 
         <footer class="border-t border-zinc-800 bg-zinc-950/90 px-4 py-3">
           <div class="mx-auto flex w-full max-w-3xl items-end gap-2">
+            <button
+              type="button"
+              disabled={!activeConversationId()}
+              onClick={() => void handleToggleMic()}
+              title={micActive() ? 'Turn microphone off' : 'Turn microphone on'}
+              class={`rounded-xl border px-3.5 py-2.5 text-sm font-medium transition-colors cursor-pointer disabled:opacity-40 ${
+                micActive()
+                  ? 'border-rose-500/60 bg-rose-600 text-white hover:bg-rose-500'
+                  : 'border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800'
+              }`}
+            >
+              {micActive() ? 'Mic On' : 'Mic Off'}
+            </button>
+
             <textarea
               rows={2}
               value={composer()}

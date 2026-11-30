@@ -29,6 +29,7 @@ export interface UpdateConversationInput {
 }
 
 export interface CreateMessageInput {
+  id?: string;
   sender: MessageSender;
   content: string;
   audioUrl?: string | null;

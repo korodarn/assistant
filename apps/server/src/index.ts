@@ -13,6 +13,7 @@ const server = Bun.serve({
   hostname: config.host,
   port: config.port,
   fetch: app.fetch,
+  websocket: app.websocket,
 });
 
 console.log(`Server listening on http://${server.hostname}:${server.port}`);

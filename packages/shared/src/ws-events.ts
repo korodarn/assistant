@@ -10,6 +10,7 @@ export type ClientWsEvent =
       type: 'mic.start';
       sampleRate: number;
       channels: number;
+      ttsEnabled?: boolean;
     }
   | {
       type: 'mic.stop';
@@ -23,6 +24,11 @@ export type ClientWsEvent =
   | {
       type: 'text.message';
       content: string;
+      ttsEnabled?: boolean;
+    }
+  | {
+      type: 'tts.config';
+      enabled: boolean;
     }
   | {
       type: 'pipeline.cancel';
@@ -51,6 +57,11 @@ export type ServerWsEvent =
   | {
       type: 'llm.done';
       messageId: string;
+      content?: string;
+    }
+  | {
+      type: 'pipeline.cancelled';
+      reason: 'barge_in' | 'user_stop';
     }
   | {
       type: 'tts.audio';

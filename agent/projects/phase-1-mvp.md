@@ -1,6 +1,6 @@
 # Phase 1 — MVP Voice & Text Assistant / RP Companion
 
-- **Status:** In Progress (Milestone 4 Done — Milestone 5 Ready)
+- **Status:** Done (All Phase 1 Milestones Complete)
 - **Architecture Reference:** [project_architecture_phase_1_blueprint.md](../references/project_architecture_phase_1_blueprint.md)
 
 ## Goal
@@ -21,10 +21,10 @@ Deliver a working, low-latency local voice and text chat loop with SQLite persis
    - [x] Silero VAD adapter (`/vad`).
    - [x] Faster-Whisper STT adapter (`/stt`).
    - [x] OmniVoice TTS adapter (`/tts`) with sentence-level streaming output.
-5. **Real-Time Voice Pipeline & Barge-In (`apps/web` + `apps/server`)** *(create `phase-1-voice-pipeline.md` when starting)*
-   - [ ] Browser 16kHz PCM WebAudio Worklet + Mic On/Off toggle.
-   - [ ] WebSocket `/ws/session/:conversationId` audio ingestion -> VAD/STT -> LLM -> sentence-chunked TTS -> browser audio queue.
-   - [ ] Barge-in / Stop cancellation across LLM, TTS, and client audio playback.
+5. **Real-Time Voice Pipeline & Barge-In (`apps/web` + `apps/server`)** — [phase-1-voice-pipeline.md](phase-1-voice-pipeline.md)
+   - [x] Browser 16kHz PCM WebAudio Worklet + Mic On/Off toggle.
+   - [x] WebSocket `/ws/session/:conversationId` audio ingestion -> VAD/STT -> LLM -> sentence-chunked TTS -> browser audio queue.
+   - [x] Barge-in / Stop cancellation across LLM, TTS, and client audio playback.
 
 ## Explicitly Out of Scope for Phase 1
 - Calendar UI, reminders, or LLM tool calling (Phase 2).

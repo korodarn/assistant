@@ -210,7 +210,7 @@ export function createMessage(
 
   const now = Date.now();
   const row: Message = {
-    id: crypto.randomUUID(),
+    id: input.id ?? crypto.randomUUID(),
     conversationId,
     sender: input.sender,
     content: input.content,
