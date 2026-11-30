@@ -1,0 +1,39 @@
+# Node / Bun
+node_modules/
+.bun/
+dist/
+build/
+.vite/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# Local SQLite data
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+
+# ML models, caches, and local audio captures
+models/
+*.wav
+*.mp3
+*.ogg
+*.pcm
+
+# OS / Editor noise
+.DS_Store
+Thumbs.db
+.vscode/
+*.log
