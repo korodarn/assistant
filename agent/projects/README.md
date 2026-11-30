@@ -9,6 +9,7 @@ This folder tracks active phases, implementation milestones, spikes, and explora
 | [phase-1-mvp.md](phase-1-mvp.md) | In Progress | Master Phase 1 MVP roadmap & milestone checklist |
 | [phase-1-scaffolding.md](phase-1-scaffolding.md) | Done | Repo root setup (`.gitignore`, `.env.example`, Bun workspace) and package/service skeletons |
 | [phase-1-database.md](phase-1-database.md) | Done | SQLite/Drizzle schema, default role seeding, and REST CRUD API (`apps/server`) |
+| [phase-1-text-chat.md](phase-1-text-chat.md) | Done | OpenAI-compatible LLM streaming, role prompt builder, and SolidJS 2.0 chat UI |
 
 ---
 

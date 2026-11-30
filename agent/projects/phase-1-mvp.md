@@ -1,6 +1,6 @@
 # Phase 1 — MVP Voice & Text Assistant / RP Companion
 
-- **Status:** In Progress (Milestone 2 Done — Milestone 3 Ready)
+- **Status:** In Progress (Milestone 3 Done — Milestone 4 Ready)
 - **Architecture Reference:** [project_architecture_phase_1_blueprint.md](../references/project_architecture_phase_1_blueprint.md)
 
 ## Goal
@@ -13,10 +13,10 @@ Deliver a working, low-latency local voice and text chat loop with SQLite persis
    - [x] Drizzle schema (`roles`, `conversations`, `messages`) on `bun:sqlite`.
    - [x] Startup seed for default roles (`Concise Assistant`, `Open RP Companion`).
    - [x] REST CRUD endpoints + message editing & delete/truncate-after-message support.
-3. **Text-Only Streaming Chat & Role Manager (`apps/web` + `apps/server`)** *(create `phase-1-text-chat.md` when starting)*
-   - [ ] OpenAI-compatible LLM streaming adapter in `apps/server`.
-   - [ ] Role prompt builder (`concise` guardrails vs `unrestricted` RP mode).
-   - [ ] SolidJS 2.0 chat UI with inline editing, "Regenerate from here", and Role Manager drawer.
+3. **Text-Only Streaming Chat & Role Manager (`apps/web` + `apps/server`)** — [phase-1-text-chat.md](phase-1-text-chat.md)
+   - [x] OpenAI-compatible LLM streaming adapter in `apps/server`.
+   - [x] Role prompt builder (`concise` guardrails vs `unrestricted` RP mode).
+   - [x] SolidJS 2.0 chat UI with inline editing, "Regenerate from here", and Role Manager drawer.
 4. **Python ML Inference Sidecar (`services/inference`)** *(create `phase-1-inference.md` when starting)*
    - [ ] Silero VAD adapter (`/vad`).
    - [ ] Faster-Whisper STT adapter (`/stt`).

@@ -1,10 +1,13 @@
 import type { ServerConfig } from './config.ts';
 import type { AppDatabase } from './db/client.ts';
+import { OpenAICompatibleLLMProvider, type LLMProvider } from './providers/llm.ts';
 import { handleApiRequest } from './routes/api.ts';
+import { handleChatRequest } from './routes/chat.ts';
 
 export interface AppDependencies {
   config: ServerConfig;
   db: AppDatabase;
+  llmProvider?: LLMProvider;
 }
 
 function buildCorsHeaders(origin: string): HeadersInit {
@@ -18,8 +21,9 @@ function buildCorsHeaders(origin: string): HeadersInit {
 /**
  * Builds the HTTP request handler for the server (used by both `Bun.serve` and tests).
  */
-export function createApp({ config, db }: AppDependencies) {
+export function createApp({ config, db, llmProvider }: AppDependencies) {
   const corsHeaders = buildCorsHeaders(config.corsOrigin);
+  const resolvedLlmProvider = llmProvider ?? new OpenAICompatibleLLMProvider(config.llm);
 
   return {
     async fetch(req: Request): Promise<Response> {
@@ -37,6 +41,11 @@ export function createApp({ config, db }: AppDependencies) {
           },
           { headers: corsHeaders },
         );
+      }
+
+      const chatResponse = await handleChatRequest(req, url, db, resolvedLlmProvider, corsHeaders);
+      if (chatResponse) {
+        return chatResponse;
       }
 
       const apiResponse = await handleApiRequest(req, url, db, corsHeaders);
