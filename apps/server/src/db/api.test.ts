@@ -202,3 +202,48 @@ describe('Conversations & Messages CRUD', () => {
     expect(badRole.data.code).toBe('VALIDATION_ERROR');
   });
 });
+
+describe('CORS', () => {
+  test('allows loopback origins on alternate ports when CORS_ORIGIN is unset', async () => {
+    const res = await request('/api/roles', {
+      headers: { Origin: 'http://127.0.0.1:5174' },
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Access-Control-Allow-Origin')).toBe('http://127.0.0.1:5174');
+
+    const preflight = await request('/api/conversations', {
+      method: 'OPTIONS',
+      headers: { Origin: 'http://localhost:5174' },
+    });
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get('Access-Control-Allow-Origin')).toBe('http://localhost:5174');
+  });
+
+  test('does not echo non-loopback origins by default', async () => {
+    const res = await request('/health', {
+      headers: { Origin: 'https://evil.example' },
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Access-Control-Allow-Origin')).toBe('http://127.0.0.1:5173');
+  });
+
+  test('respects explicit comma-separated CORS_ORIGIN', async () => {
+    const customApp = createApp({
+      config: loadConfig({ CORS_ORIGIN: 'http://127.0.0.1:5173, http://127.0.0.1:5174' }),
+      db: ctx.db,
+    });
+    const allowed = await customApp.fetch(
+      new Request('http://localhost/health', {
+        headers: { Origin: 'http://127.0.0.1:5174' },
+      }),
+    );
+    expect(allowed.headers.get('Access-Control-Allow-Origin')).toBe('http://127.0.0.1:5174');
+
+    const disallowed = await customApp.fetch(
+      new Request('http://localhost/health', {
+        headers: { Origin: 'http://localhost:5174' },
+      }),
+    );
+    expect(disallowed.headers.get('Access-Control-Allow-Origin')).toBe('http://127.0.0.1:5173');
+  });
+});

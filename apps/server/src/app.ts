@@ -14,19 +14,56 @@ export interface AppDependencies {
   inferenceProvider?: InferenceProvider;
 }
 
-function buildCorsHeaders(origin: string): HeadersInit {
-  return {
-    'Access-Control-Allow-Origin': origin,
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+function isLoopbackOrigin(origin: string): boolean {
+  try {
+    const parsed = new URL(origin);
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && LOOPBACK_HOSTS.has(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function resolveCorsOrigin(requestOrigin: string | null, config: ServerConfig): string {
+  if (config.corsOrigin === '*') {
+    return '*';
+  }
+
+  const allowedOrigins = config.corsOrigin
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+
+  if (requestOrigin) {
+    if (allowedOrigins.includes(requestOrigin)) {
+      return requestOrigin;
+    }
+    if (config.allowLoopbackCors && isLoopbackOrigin(requestOrigin)) {
+      return requestOrigin;
+    }
+  }
+
+  return allowedOrigins[0] ?? 'http://127.0.0.1:5173';
+}
+
+function buildCorsHeaders(req: Request, config: ServerConfig): HeadersInit {
+  const allowOrigin = resolveCorsOrigin(req.headers.get('origin'), config);
+  const headers: Record<string, string> = {
+    'Access-Control-Allow-Origin': allowOrigin,
     'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization',
   };
+  if (allowOrigin !== '*') {
+    headers['Vary'] = 'Origin';
+  }
+  return headers;
 }
 
 /**
  * Builds the HTTP request handler for the server (used by both `Bun.serve` and tests).
  */
 export function createApp({ config, db, llmProvider, inferenceProvider }: AppDependencies) {
-  const corsHeaders = buildCorsHeaders(config.corsOrigin);
   const resolvedLlmProvider = llmProvider ?? new OpenAICompatibleLLMProvider(config.llm);
   const resolvedInferenceProvider =
     inferenceProvider ?? new HttpInferenceProvider(config.inferenceUrl);
@@ -40,6 +77,7 @@ export function createApp({ config, db, llmProvider, inferenceProvider }: AppDep
     websocket: wsHandlers.websocket,
     async fetch(req: Request, server?: Server<WsConnectionData>): Promise<Response> {
       const url = new URL(req.url);
+      const corsHeaders = buildCorsHeaders(req, config);
 
       if (req.method === 'OPTIONS') {
         return new Response(null, { status: 204, headers: corsHeaders });

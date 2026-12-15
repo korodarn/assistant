@@ -6,6 +6,7 @@ export interface ServerConfig {
   databaseUrl: string;
   inferenceUrl: string;
   corsOrigin: string;
+  allowLoopbackCors?: boolean;
   llm: LLMProviderConfig;
 }
 
@@ -25,6 +26,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     databaseUrl: env.DATABASE_URL ?? './data/assistant.db',
     inferenceUrl: env.INFERENCE_URL ?? 'http://127.0.0.1:8001',
     corsOrigin: env.CORS_ORIGIN ?? 'http://127.0.0.1:5173',
+    allowLoopbackCors: !env.CORS_ORIGIN,
     llm: {
       baseUrl: env.LLM_BASE_URL ?? 'http://127.0.0.1:11434/v1',
       apiKey: env.LLM_API_KEY ?? 'local',
