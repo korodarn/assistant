@@ -46,3 +46,17 @@ This repository is a self-hosted, local-first, real-time voice & text assistant,
   - Any architectural/library decisions made (and why)
   - Verification commands run and their results
   - Clear next steps for the next session
+
+---
+
+## Phase 1.5 Runtime Gotchas
+- **Audio / ML sidecar (`services/inference`):**
+  - Keep CPU `SileroVADProvider` on `load_silero_vad(onnx=True)` (isolated single-threaded `onnxruntime` session) so VAD never mutates global `torch.set_num_threads()` while PocketTTS/Kokoro run.
+  - `pocket_tts` calls `torch.set_num_threads(1)` at import time; `KokoroTTSProvider` saves/restores CPU thread counts around inference to avoid throttling.
+  - Do **not** pin the stale Parakeet HF commit hash `8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce` (returns HTTP 404); let `onnx_asr.load_model()` resolve the repo default (`revision=None`).
+  - Pass `InferenceSettings(_env_file=None)` in unit tests asserting default settings so local `.env` overrides do not break tests.
+- **Server / client transport:**
+  - `HttpInferenceProvider` retries once with `Connection: close` on transient `ECONNRESET`/`EPIPE`/`ConnectionClosed` (never retrying `AbortError`); `start.sh` launches `uvicorn` with `--timeout-keep-alive 65`.
+  - Voice `mic.start` supports `mode: 'ptt' | 'vad'`. `PTT` (hold `Space`) skips Silero VAD completely; `VAD` (`M`) runs Silero VAD plus pre-STT waveform metrics/gating (`AUDIO_MIN_SPEECH_MS`, `AUDIO_MIN_VAD_PROB`, `AUDIO_MIN_RMS_DBFS`, `AUDIO_MAX_ZCR`, `AUDIO_DEBUG_LOG`). Mock all-zero PCM tests in `ws.test.ts` pass `AUDIO_MIN_RMS_DBFS='-96'`.
+- **Avatar embed (`gacha-models`):**
+  - `start.sh` starts `gacha-models` on `PORT=5174` and `<AvatarPanel>` embeds `?mode=avatar&mcp=off&bg=transparent&character=...` with true WebGL alpha transparency over the page card (no checkerboard) and a loopback `postMessage` bridge (`avatar.ready`, `avatar.speaking`, `avatar.perform`, `avatar.character`, `avatar.reset`).
