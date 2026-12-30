@@ -44,6 +44,13 @@ export const messages = sqliteTable(
   (table) => [index('idx_messages_conversation_created').on(table.conversationId, table.createdAt)],
 );
 
+export const settings = sqliteTable('settings', {
+  key: text('key').primaryKey(),
+  valueJson: text('value_json').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+});
+
 export type RoleRow = typeof roles.$inferSelect;
 export type ConversationRow = typeof conversations.$inferSelect;
 export type MessageRow = typeof messages.$inferSelect;
+export type SettingRow = typeof settings.$inferSelect;

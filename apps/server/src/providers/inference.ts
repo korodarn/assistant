@@ -72,6 +72,31 @@ async function parseErrorDetail(res: Response): Promise<{ code?: string; message
   return { message: fallback };
 }
 
+function isTransientSocketReset(err: unknown): boolean {
+  if (err instanceof DOMException && err.name === 'AbortError') {
+    return false;
+  }
+  const code = (err as { code?: unknown } | null)?.code;
+  if (code === 'ECONNRESET' || code === 'EPIPE' || code === 'ConnectionClosed') {
+    return true;
+  }
+  const message = err instanceof Error ? err.message : String(err);
+  return /ECONNRESET|socket connection was closed unexpectedly|connection closed/i.test(message);
+}
+
+function formatFetchError(stage: 'vad' | 'stt' | 'tts', url: string, err: unknown): string {
+  const code = (err as { code?: unknown } | null)?.code;
+  const rawMessage = err instanceof Error ? err.message : String(err);
+  const label = stage.toUpperCase();
+  const hint = isTransientSocketReset(err)
+    ? ' — check inference sidecar logs if this persists'
+    : '';
+  console.error(
+    `[inference][${stage}] Request failed (${url})${typeof code === 'string' ? ` [${code}]` : ''}: ${rawMessage}`,
+  );
+  return `${label} request failed: ${rawMessage}${hint}`;
+}
+
 /**
  * HTTP client for the stateless Python FastAPI inference sidecar (`services/inference`).
  */
@@ -83,14 +108,31 @@ export class HttpInferenceProvider implements InferenceProvider {
     this.baseUrl = baseUrl.replace(/\/+$/, '');
   }
 
+  private async fetchWithRetry(url: string, init: RequestInit): Promise<Response> {
+    try {
+      return await fetch(url, init);
+    } catch (err) {
+      if (!isTransientSocketReset(err) || init.signal?.aborted) {
+        throw err;
+      }
+      const retryHeaders = new Headers(init.headers);
+      retryHeaders.set('Connection', 'close');
+      return await fetch(url, {
+        ...init,
+        headers: retryHeaders,
+      });
+    }
+  }
+
   async detectSpeech(
     audio: Uint8Array,
     sampleRate: number,
     signal?: AbortSignal,
   ): Promise<VadResult> {
+    const url = `${this.baseUrl}/vad?sample_rate=${encodeURIComponent(sampleRate)}`;
     let res: Response;
     try {
-      res = await fetch(`${this.baseUrl}/vad?sample_rate=${encodeURIComponent(sampleRate)}`, {
+      res = await this.fetchWithRetry(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/octet-stream' },
         body: audio as BodyInit,
@@ -98,10 +140,7 @@ export class HttpInferenceProvider implements InferenceProvider {
       });
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') throw err;
-      throw new InferenceProviderError(
-        'vad',
-        `VAD request failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      throw new InferenceProviderError('vad', formatFetchError('vad', url, err));
     }
 
     if (!res.ok) {
@@ -129,9 +168,10 @@ export class HttpInferenceProvider implements InferenceProvider {
     sampleRate: number,
     signal?: AbortSignal,
   ): Promise<SttResult> {
+    const url = `${this.baseUrl}/stt?sample_rate=${encodeURIComponent(sampleRate)}`;
     let res: Response;
     try {
-      res = await fetch(`${this.baseUrl}/stt?sample_rate=${encodeURIComponent(sampleRate)}`, {
+      res = await this.fetchWithRetry(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/octet-stream' },
         body: audio as BodyInit,
@@ -139,10 +179,7 @@ export class HttpInferenceProvider implements InferenceProvider {
       });
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') throw err;
-      throw new InferenceProviderError(
-        'stt',
-        `STT request failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      throw new InferenceProviderError('stt', formatFetchError('stt', url, err));
     }
 
     if (!res.ok) {
@@ -167,9 +204,10 @@ export class HttpInferenceProvider implements InferenceProvider {
 
   async synthesize(text: string, options: TtsSynthesizeOptions = {}): Promise<TtsResult> {
     const format = options.format ?? 'wav';
+    const url = `${this.baseUrl}/tts`;
     let res: Response;
     try {
-      res = await fetch(`${this.baseUrl}/tts`, {
+      res = await this.fetchWithRetry(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -181,10 +219,7 @@ export class HttpInferenceProvider implements InferenceProvider {
       });
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') throw err;
-      throw new InferenceProviderError(
-        'tts',
-        `TTS request failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      throw new InferenceProviderError('tts', formatFetchError('tts', url, err));
     }
 
     if (!res.ok) {

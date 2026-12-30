@@ -1,32 +1,91 @@
 import { For, Show, createEffect, createMemo, createSignal, onSettled } from 'solid-js';
-import type {
-  Conversation,
-  CreateRoleInput,
-  Message,
-  PipelineStatus,
-  RoleCard,
-  UpdateRoleInput,
+import {
+  parseAvatarConfig,
+  type AppRuntimeSettings,
+  type AvatarCuePayload,
+  type Conversation,
+  type CreateRoleInput,
+  type Message,
+  type MicMode,
+  type PipelineStatus,
+  type RoleCard,
+  type UpdateRoleInput,
+  type VoiceCatalogResponse,
 } from '@assistant/shared';
+import { AvatarPanel } from './components/AvatarPanel.tsx';
+import { ConfigModal, type ConfigModalApi } from './components/ConfigModal.tsx';
 import { ConversationSidebar } from './components/ConversationSidebar.tsx';
 import { MessageItem } from './components/MessageItem.tsx';
 import { RoleManagerDrawer } from './components/RoleManagerDrawer.tsx';
 import { AudioPlaybackQueue } from './lib/audio-player.ts';
 import {
+  activateLlm,
+  configureAudio,
   createConversation,
   createRole,
   deleteConversation,
   deleteMessage,
   deleteRole,
+  fetchHardwareStats,
+  fetchLlmCatalog,
+  fetchRuntimeSettings,
+  fetchVoices,
   listConversations,
   listMessages,
   listRoles,
+  saveRuntimeSettings,
   streamChat,
   truncateAfterMessage,
+  unloadAudio,
+  unloadLlms,
   updateConversation,
   updateMessage,
   updateRole,
 } from './lib/api.ts';
 import { VoiceSessionClient } from './lib/voice-session.ts';
+
+const DEFAULT_SETTINGS: AppRuntimeSettings = {
+  llm: {
+    backend: 'ollama',
+    baseUrl: 'http://127.0.0.1:11434/v1',
+    apiKey: 'local',
+    model: 'local-model',
+    qwen4ModelFile: null,
+    qwen4ContextSize: 32768,
+    qwen4Port: 8080,
+  },
+  audio: {
+    vadProvider: 'silero',
+    vadDevice: 'cpu',
+    vadThreshold: 0.5,
+    sttProvider: 'parakeet',
+    sttModel: 'nemo-parakeet-tdt-0.6b-v3',
+    sttDevice: 'cpu',
+    ttsProvider: 'pocket-tts',
+    ttsModel: 'kyutai/pocket-tts',
+    ttsDevice: 'cpu',
+    ttsDefaultVoice: 'zhuang_fangyi/honorary_medal.wav',
+    pocketDecodeSteps: 4,
+  },
+  avatar: {
+    enabled: true,
+    url: import.meta.env.VITE_AVATAR_URL ?? 'http://127.0.0.1:5174',
+    defaultCharacterId: 'ake:zhuang-fangyi',
+    enableExpressions: true,
+    enableLipSync: true,
+  },
+};
+
+const CONFIG_MODAL_API: ConfigModalApi = {
+  fetchHardware: fetchHardwareStats,
+  fetchLlmCatalog,
+  activateLlm,
+  unloadLlms,
+  fetchVoices,
+  configureAudio,
+  unloadAudio,
+  saveSettings: saveRuntimeSettings,
+};
 
 function statusBadgeStyle(status: PipelineStatus): { pill: string; dot: string } {
   switch (status) {
@@ -69,11 +128,40 @@ export function App() {
   const [errorBanner, setErrorBanner] = createSignal<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = createSignal(false);
   const [roleDrawerOpen, setRoleDrawerOpen] = createSignal(false);
+  const [configModalOpen, setConfigModalOpen] = createSignal(false);
   const [loadingInitial, setLoadingInitial] = createSignal(true);
   const [micActive, setMicActive] = createSignal(false);
+  const [micMode, setMicMode] = createSignal<MicMode>(
+    typeof localStorage !== 'undefined' && localStorage.getItem('assistant.micMode') === 'vad'
+      ? 'vad'
+      : 'ptt',
+  );
   const [ttsMuted, setTtsMuted] = createSignal(false);
+  const [runtimeSettings, setRuntimeSettings] = createSignal<AppRuntimeSettings>(DEFAULT_SETTINGS);
+  const [voices, setVoices] = createSignal<VoiceCatalogResponse>({
+    pocketVoices: [],
+    kokoroVoices: [],
+  });
+  const [avatarHiddenLocally, setAvatarHiddenLocally] = createSignal(false);
+  const [speakingState, setSpeakingState] = createSignal<{ active: boolean; amplitude: number }>({
+    active: false,
+    amplitude: 0,
+  });
+  const [latestAvatarCue, setLatestAvatarCue] = createSignal<
+    (AvatarCuePayload & { seq: number }) | null
+  >(null);
 
-  const audioPlayer = new AudioPlaybackQueue();
+  let avatarCueSeq = 0;
+  const pushAvatarCue = (cue: AvatarCuePayload) => {
+    avatarCueSeq += 1;
+    setLatestAvatarCue({ ...cue, seq: avatarCueSeq });
+  };
+
+  const audioPlayer = new AudioPlaybackQueue({
+    onSpeakingAmplitude: (active, amplitude) => {
+      setSpeakingState({ active, amplitude });
+    },
+  });
   let voiceSession: VoiceSessionClient | null = null;
   let activeAbort: AbortController | null = null;
   let messagesEndRef: HTMLDivElement | undefined;
@@ -86,6 +174,14 @@ export function App() {
     const conv = activeConversation();
     if (!conv) return roles()[0] ?? null;
     return roles().find((r) => r.id === conv.roleId) ?? roles()[0] ?? null;
+  });
+
+  const activeRoleAvatar = createMemo(() => parseAvatarConfig(activeRole()?.avatarConfigJson));
+
+  const showAvatarPanel = createMemo(() => {
+    const globalAvatar = runtimeSettings().avatar;
+    const roleAvatar = activeRoleAvatar();
+    return Boolean(globalAvatar.enabled && roleAvatar?.enabled && !avatarHiddenLocally());
   });
 
   const isBusy = createMemo(
@@ -121,6 +217,17 @@ export function App() {
         ]);
         if (cancelled) return;
 
+        void fetchRuntimeSettings()
+          .then((s) => {
+            if (!cancelled) setRuntimeSettings(s);
+          })
+          .catch(() => {});
+        void fetchVoices()
+          .then((v) => {
+            if (!cancelled) setVoices(v);
+          })
+          .catch(() => {});
+
         setRoles(loadedRoles);
         if (loadedConvs.length > 0) {
           setConversations(loadedConvs);
@@ -146,8 +253,50 @@ export function App() {
       }
     })();
 
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const isTextInput =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+      if (isTextInput || configModalOpen() || roleDrawerOpen()) return;
+
+      if (micMode() === 'ptt' && e.code === 'Space') {
+        e.preventDefault();
+        if (!micActive()) {
+          void handleStartMic('ptt');
+        }
+      } else if (micMode() === 'vad' && e.key.toLowerCase() === 'm') {
+        e.preventDefault();
+        void handleToggleMic();
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (micMode() === 'ptt' && e.code === 'Space' && micActive()) {
+        e.preventDefault();
+        handleStopMic();
+      }
+    };
+
+    const onWindowBlur = () => {
+      if (micMode() === 'ptt' && micActive()) {
+        handleStopMic();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onWindowBlur);
+
     return () => {
       cancelled = true;
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onWindowBlur);
       activeAbort?.abort();
       voiceSession?.disconnect();
       audioPlayer.dispose();
@@ -208,6 +357,10 @@ export function App() {
         onLlmToken: (_messageId, token) => {
           if (cancelled || activeConversationId() !== convId) return;
           setStreamingText((prev) => prev + token);
+        },
+        onAvatarCue: (cue) => {
+          if (cancelled || activeConversationId() !== convId) return;
+          pushAvatarCue(cue);
         },
         onLlmDone: (messageId, content) => {
           if (cancelled || activeConversationId() !== convId) return;
@@ -305,6 +458,11 @@ export function App() {
               setStreamingText((prev) => prev + token);
             }
           },
+          onAvatarCue: (cue) => {
+            if (activeConversationId() === convId) {
+              pushAvatarCue(cue);
+            }
+          },
           onDone: (_tempId, msg) => {
             if (activeConversationId() === convId) {
               setStreamingText('');
@@ -365,15 +523,9 @@ export function App() {
     setStreamingText('');
   };
 
-  const handleToggleMic = async () => {
+  const handleStartMic = async (mode: MicMode = micMode()) => {
     const convId = activeConversationId();
-    if (!convId) return;
-
-    if (micActive()) {
-      voiceSession?.stopMic();
-      setMicActive(false);
-      return;
-    }
+    if (!convId || micActive()) return;
 
     setErrorBanner(null);
     if (isBusy()) {
@@ -388,13 +540,36 @@ export function App() {
         setErrorBanner('Voice session is not initialized yet');
         return;
       }
-      await voiceSession.startMic(!ttsMuted());
+      await voiceSession.startMic(!ttsMuted(), mode);
       setMicActive(true);
     } catch (err) {
       setMicActive(false);
       setErrorBanner(
         err instanceof Error ? `Microphone error: ${err.message}` : 'Failed to start microphone',
       );
+    }
+  };
+
+  const handleStopMic = () => {
+    voiceSession?.stopMic();
+    setMicActive(false);
+  };
+
+  const handleToggleMic = async () => {
+    if (micActive()) {
+      handleStopMic();
+      return;
+    }
+    await handleStartMic(micMode());
+  };
+
+  const handleSetMicMode = (nextMode: MicMode) => {
+    if (micActive()) {
+      handleStopMic();
+    }
+    setMicMode(nextMode);
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('assistant.micMode', nextMode);
     }
   };
 
@@ -465,7 +640,12 @@ export function App() {
         await truncateAfterMessage(id, false);
         const refreshed = await listMessages(convId);
         setMessages(refreshed);
-        void runChatStream(convId);
+        if (voiceSession?.isConnected) {
+          setStreamingText('');
+          voiceSession.regenerate(!ttsMuted());
+        } else {
+          void runChatStream(convId);
+        }
       }
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Failed to update message');
@@ -482,7 +662,12 @@ export function App() {
       await truncateAfterMessage(id, true);
       const refreshed = await listMessages(convId);
       setMessages(refreshed);
-      await runChatStream(convId);
+      if (voiceSession?.isConnected) {
+        setStreamingText('');
+        voiceSession.regenerate(!ttsMuted());
+      } else {
+        await runChatStream(convId);
+      }
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Failed to regenerate message');
     }
@@ -591,6 +776,28 @@ export function App() {
               {ttsMuted() ? 'TTS Muted' : 'TTS On'}
             </button>
 
+            <Show when={runtimeSettings().avatar.enabled && activeRoleAvatar()?.enabled}>
+              <button
+                type="button"
+                onClick={() => setAvatarHiddenLocally((prev) => !prev)}
+                class={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                  avatarHiddenLocally()
+                    ? 'border-zinc-700 bg-zinc-900 text-zinc-400 hover:bg-zinc-800'
+                    : 'border-rose-500/40 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20'
+                }`}
+              >
+                {avatarHiddenLocally() ? 'Show Avatar' : 'Avatar On'}
+              </button>
+            </Show>
+
+            <button
+              type="button"
+              onClick={() => setConfigModalOpen(true)}
+              class="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 transition-colors cursor-pointer"
+            >
+              Config
+            </button>
+
             <button
               type="button"
               onClick={() => setRoleDrawerOpen(true)}
@@ -616,84 +823,179 @@ export function App() {
           )}
         </Show>
 
-        <main class="flex-1 overflow-y-auto px-4 py-6">
-          <div class="mx-auto flex w-full max-w-3xl flex-col gap-4">
-            <Show
-              when={!loadingInitial()}
-              fallback={
-                <p class="py-12 text-center text-sm text-zinc-500">Loading workspace...</p>
-              }
+        <div class="flex min-h-0 flex-1 overflow-hidden">
+          <Show when={showAvatarPanel()}>
+            <div class="hidden min-w-0 flex-1 items-center justify-center p-4 md:flex">
+              <div class="h-full max-h-[68vh] min-h-[340px] w-full max-w-2xl overflow-hidden rounded-2xl border border-zinc-800/90 bg-zinc-900/35 shadow-xl">
+                <AvatarPanel
+                  avatarBaseUrl={runtimeSettings().avatar.url}
+                  characterId={
+                    activeRoleAvatar()?.characterId ?? runtimeSettings().avatar.defaultCharacterId
+                  }
+                  status={status()}
+                  speaking={speakingState()}
+                  latestCue={latestAvatarCue()}
+                  enableExpressions={
+                    runtimeSettings().avatar.enableExpressions &&
+                    activeRoleAvatar()?.enableExpressions !== false
+                  }
+                  enableLipSync={
+                    runtimeSettings().avatar.enableLipSync &&
+                    activeRoleAvatar()?.enableLipSync !== false
+                  }
+                  onHide={() => setAvatarHiddenLocally(true)}
+                />
+              </div>
+            </div>
+          </Show>
+
+          <main
+            class={`min-h-0 overflow-y-auto px-4 py-5 ${
+              showAvatarPanel()
+                ? 'flex-1 md:w-96 md:flex-none md:shrink-0 md:border-l md:border-zinc-800 xl:w-[27rem]'
+                : 'flex-1'
+            }`}
+          >
+            <div
+              class={`flex flex-col gap-4 ${
+                showAvatarPanel() ? 'w-full' : 'mx-auto w-full max-w-3xl'
+              }`}
             >
               <Show
-                when={activeConversationId()}
+                when={!loadingInitial()}
                 fallback={
-                  <div class="py-16 text-center">
-                    <p class="text-sm text-zinc-400">No active conversation.</p>
-                    <button
-                      type="button"
-                      onClick={() => void handleNewChat()}
-                      class="mt-3 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-500 cursor-pointer"
-                    >
-                      Start New Conversation
-                    </button>
-                  </div>
+                  <p class="py-12 text-center text-sm text-zinc-500">Loading workspace...</p>
                 }
               >
                 <Show
-                  when={messages().length > 0 || streamingMessage() !== null}
+                  when={activeConversationId()}
                   fallback={
-                    <div class="py-16 text-center text-sm text-zinc-500">
-                      Send a message below to start chatting with{' '}
-                      <span class="text-zinc-300">{activeRole()?.name ?? 'your assistant'}</span>.
+                    <div class="py-16 text-center">
+                      <p class="text-sm text-zinc-400">No active conversation.</p>
+                      <button
+                        type="button"
+                        onClick={() => void handleNewChat()}
+                        class="mt-3 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-500 cursor-pointer"
+                      >
+                        Start New Conversation
+                      </button>
                     </div>
                   }
                 >
-                  <For each={messages()}>
-                    {(msg) => (
-                      <MessageItem
-                        message={msg}
-                        disabled={isBusy()}
-                        onSaveEdit={handleSaveEdit}
-                        onRegenerate={handleRegenerate}
-                        onDelete={handleDeleteMessage}
-                      />
-                    )}
-                  </For>
+                  <Show
+                    when={messages().length > 0 || streamingMessage() !== null}
+                    fallback={
+                      <div class="py-16 text-center text-sm text-zinc-500">
+                        Send a message below to start chatting with{' '}
+                        <span class="text-zinc-300">{activeRole()?.name ?? 'your assistant'}</span>.
+                      </div>
+                    }
+                  >
+                    <For each={messages()}>
+                      {(msg) => (
+                        <MessageItem
+                          message={msg}
+                          disabled={isBusy()}
+                          onSaveEdit={handleSaveEdit}
+                          onRegenerate={handleRegenerate}
+                          onDelete={handleDeleteMessage}
+                        />
+                      )}
+                    </For>
 
-                  <Show when={streamingMessage()}>
-                    {(streamMsg) => (
-                      <MessageItem
-                        message={streamMsg()}
-                        isStreaming={true}
-                        disabled={true}
-                        onSaveEdit={handleSaveEdit}
-                        onRegenerate={handleRegenerate}
-                        onDelete={handleDeleteMessage}
-                      />
-                    )}
+                    <Show when={streamingMessage()}>
+                      {(streamMsg) => (
+                        <MessageItem
+                          message={streamMsg()}
+                          isStreaming={true}
+                          disabled={true}
+                          onSaveEdit={handleSaveEdit}
+                          onRegenerate={handleRegenerate}
+                          onDelete={handleDeleteMessage}
+                        />
+                      )}
+                    </Show>
                   </Show>
                 </Show>
               </Show>
-            </Show>
-            <div ref={messagesEndRef} />
-          </div>
-        </main>
+              <div ref={messagesEndRef} />
+            </div>
+          </main>
+        </div>
 
         <footer class="border-t border-zinc-800 bg-zinc-950/90 px-4 py-3">
           <div class="mx-auto flex w-full max-w-3xl items-end gap-2">
-            <button
-              type="button"
-              disabled={!activeConversationId()}
-              onClick={() => void handleToggleMic()}
-              title={micActive() ? 'Turn microphone off' : 'Turn microphone on'}
-              class={`rounded-xl border px-3.5 py-2.5 text-sm font-medium transition-colors cursor-pointer disabled:opacity-40 ${
-                micActive()
-                  ? 'border-rose-500/60 bg-rose-600 text-white hover:bg-rose-500'
-                  : 'border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800'
-              }`}
-            >
-              {micActive() ? 'Mic On' : 'Mic Off'}
-            </button>
+            <div class="flex flex-col gap-1.5">
+              <div class="inline-flex rounded-lg border border-zinc-800 bg-zinc-900 p-0.5 text-[10px] font-medium">
+                <button
+                  type="button"
+                  onClick={() => handleSetMicMode('ptt')}
+                  title="Push-to-Talk: hold Space or hold button"
+                  class={`rounded-md px-2 py-0.5 transition-colors cursor-pointer ${
+                    micMode() === 'ptt'
+                      ? 'bg-emerald-600/80 text-white'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  PTT
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSetMicMode('vad')}
+                  title="Hands-Free VAD: press M or click to toggle"
+                  class={`rounded-md px-2 py-0.5 transition-colors cursor-pointer ${
+                    micMode() === 'vad'
+                      ? 'bg-emerald-600/80 text-white'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  VAD
+                </button>
+              </div>
+
+              <Show
+                when={micMode() === 'ptt'}
+                fallback={
+                  <button
+                    type="button"
+                    disabled={!activeConversationId()}
+                    onClick={() => void handleToggleMic()}
+                    title={micActive() ? 'Turn microphone off (M)' : 'Turn microphone on (M)'}
+                    class={`whitespace-nowrap rounded-xl border px-3 py-2 text-xs font-medium transition-colors cursor-pointer disabled:opacity-40 ${
+                      micActive()
+                        ? 'border-rose-500/60 bg-rose-600 text-white hover:bg-rose-500'
+                        : 'border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800'
+                    }`}
+                  >
+                    {micActive() ? 'Mic On (M)' : 'Mic Off (M)'}
+                  </button>
+                }
+              >
+                <button
+                  type="button"
+                  disabled={!activeConversationId()}
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    void handleStartMic('ptt');
+                  }}
+                  onPointerUp={() => handleStopMic()}
+                  onPointerLeave={() => {
+                    if (micActive()) handleStopMic();
+                  }}
+                  onPointerCancel={() => {
+                    if (micActive()) handleStopMic();
+                  }}
+                  title="Hold Space or hold this button to talk"
+                  class={`whitespace-nowrap rounded-xl border px-3 py-2 text-xs font-medium transition-colors cursor-pointer disabled:opacity-40 select-none ${
+                    micActive()
+                      ? 'animate-pulse border-rose-500/60 bg-rose-600 text-white'
+                      : 'border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800'
+                  }`}
+                >
+                  {micActive() ? 'Recording...' : 'Hold Space'}
+                </button>
+              </Show>
+            </div>
 
             <textarea
               rows={2}
@@ -739,11 +1041,25 @@ export function App() {
         isOpen={roleDrawerOpen()}
         roles={roles()}
         activeRoleId={activeRole()?.id ?? null}
+        voices={voices()}
         onClose={() => setRoleDrawerOpen(false)}
         onSelectRole={handleSelectRole}
         onCreateRole={handleCreateRole}
         onUpdateRole={handleUpdateRole}
         onDeleteRole={handleDeleteRole}
+      />
+
+      <ConfigModal
+        isOpen={configModalOpen()}
+        onClose={() => setConfigModalOpen(false)}
+        settings={runtimeSettings()}
+        onSettingsApplied={(next) => {
+          setRuntimeSettings(next);
+          if (next.avatar.enabled) {
+            setAvatarHiddenLocally(false);
+          }
+        }}
+        api={CONFIG_MODAL_API}
       />
     </div>
   );

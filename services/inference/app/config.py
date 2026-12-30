@@ -26,6 +26,11 @@ class InferenceSettings(BaseSettings):
     tts_device: str = "cpu"
     tts_sample_rate: int = 24000
     tts_default_voice: str = "default"
+    tts_pocket_decode_steps: int = 4
+
+    voices_dir: str = "../../data/voices"
+    voice_cache_dir: str = "../../data/cache/pocket_tts_voices"
+    kokoro_voices_dir: str = "../../data/kokoro_voices"
 
 
 def get_settings() -> InferenceSettings:

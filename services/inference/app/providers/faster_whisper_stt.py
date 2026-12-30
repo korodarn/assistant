@@ -1,4 +1,5 @@
 import asyncio
+import gc
 import io
 import threading
 from typing import Any
@@ -29,6 +30,26 @@ class FasterWhisperSTTProvider(STTProvider):
         self._whisper_model: Any = None
         self._np: Any = None
         self._lock = threading.Lock()
+
+    @property
+    def is_loaded(self) -> bool:
+        return self._whisper_model is not None
+
+    def unload(self) -> None:
+        with self._lock:
+            had_model = self._whisper_model is not None
+            self._whisper_model = None
+            self._np = None
+        if had_model:
+            gc.collect()
+            if self.device != "cpu":
+                try:
+                    import torch
+
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+                except ImportError:
+                    pass
 
     def _ensure_model(self) -> tuple[Any, Any]:
         if self._whisper_model is not None and self._np is not None:

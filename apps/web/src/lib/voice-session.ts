@@ -1,4 +1,10 @@
-import type { ClientWsEvent, PipelineStatus, ServerWsEvent } from '@assistant/shared';
+import type {
+  AvatarCuePayload,
+  ClientWsEvent,
+  MicMode,
+  PipelineStatus,
+  ServerWsEvent,
+} from '@assistant/shared';
 
 const SERVER_URL = (import.meta.env.VITE_SERVER_URL ?? 'http://127.0.0.1:3001').replace(/\/+$/, '');
 
@@ -13,6 +19,7 @@ export interface VoiceSessionCallbacks {
   onTranscriptFinal?: (messageId: string, text: string) => void;
   onLlmToken?: (messageId: string, token: string) => void;
   onLlmDone?: (messageId: string, content?: string) => void;
+  onAvatarCue?: (cue: AvatarCuePayload) => void;
   onCancelled?: (reason: 'barge_in' | 'user_stop') => void;
   onTtsAudio?: (event: Extract<ServerWsEvent, { type: 'tts.audio' }>) => void;
   onError?: (err: { code: string; message: string; stage?: string }) => void;
@@ -118,6 +125,15 @@ export class VoiceSessionClient {
       case 'llm.done':
         this.callbacks.onLlmDone?.(event.messageId, event.content);
         break;
+      case 'avatar.cue':
+        this.callbacks.onAvatarCue?.({
+          messageId: event.messageId,
+          expression: event.expression,
+          expressionWeight: event.expressionWeight,
+          gesture: event.gesture,
+          durationMs: event.durationMs,
+        });
+        break;
       case 'pipeline.cancelled':
         this.callbacks.onCancelled?.(event.reason);
         break;
@@ -140,7 +156,7 @@ export class VoiceSessionClient {
     }
   }
 
-  async startMic(ttsEnabled: boolean): Promise<void> {
+  async startMic(ttsEnabled: boolean, mode: MicMode = 'vad'): Promise<void> {
     if (this.micRunning) return;
     const myGen = ++this.micGeneration;
     await this.connect();
@@ -213,6 +229,7 @@ export class VoiceSessionClient {
       sampleRate: 16000,
       channels: 1,
       ttsEnabled,
+      mode,
     });
   }
 
@@ -256,6 +273,13 @@ export class VoiceSessionClient {
     this.sendJson({
       type: 'text.message',
       content,
+      ttsEnabled,
+    });
+  }
+
+  regenerate(ttsEnabled: boolean): void {
+    this.sendJson({
+      type: 'turn.regenerate',
       ttsEnabled,
     });
   }

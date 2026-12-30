@@ -1,16 +1,22 @@
+import { Database } from 'bun:sqlite';
 import type { Server } from 'bun';
 import type { ServerConfig } from './config.ts';
 import type { AppDatabase } from './db/client.ts';
+import { getStoredSettings } from './db/settings-repository.ts';
 import { HttpInferenceProvider, type InferenceProvider } from './providers/inference.ts';
-import { OpenAICompatibleLLMProvider, type LLMProvider } from './providers/llm.ts';
+import type { LLMProvider } from './providers/llm.ts';
 import { handleApiRequest } from './routes/api.ts';
 import { handleChatRequest } from './routes/chat.ts';
+import { handleSystemRequest } from './routes/system.ts';
 import { createWsHandlers, type WsConnectionData } from './routes/ws.ts';
+import { LlmManager } from './system/llm-manager.ts';
 
 export interface AppDependencies {
   config: ServerConfig;
   db: AppDatabase;
+  sqlite?: Database;
   llmProvider?: LLMProvider;
+  llmManager?: LlmManager;
   inferenceProvider?: InferenceProvider;
 }
 
@@ -63,17 +69,37 @@ function buildCorsHeaders(req: Request, config: ServerConfig): HeadersInit {
 /**
  * Builds the HTTP request handler for the server (used by both `Bun.serve` and tests).
  */
-export function createApp({ config, db, llmProvider, inferenceProvider }: AppDependencies) {
-  const resolvedLlmProvider = llmProvider ?? new OpenAICompatibleLLMProvider(config.llm);
+export function createApp({
+  config,
+  db,
+  sqlite,
+  llmProvider,
+  llmManager,
+  inferenceProvider,
+}: AppDependencies) {
+  const resolvedSqlite = sqlite ?? new Database(':memory:');
+  const storedSettings = getStoredSettings(resolvedSqlite, config.defaultSettings);
+  const resolvedLlmManager =
+    llmManager ??
+    new LlmManager({
+      initialConfig: storedSettings.llm,
+      ollamaBaseUrl: config.ollamaBaseUrl,
+      qwen4BinaryPath: config.qwen4BinaryPath,
+      qwen4ModelsDir: config.qwen4ModelsDir,
+      qwen4Port: config.qwen4Port,
+    });
+  const resolvedLlmProvider = llmProvider ?? resolvedLlmManager.provider;
   const resolvedInferenceProvider =
     inferenceProvider ?? new HttpInferenceProvider(config.inferenceUrl);
   const wsHandlers = createWsHandlers({
     db,
     llmProvider: resolvedLlmProvider,
     inferenceProvider: resolvedInferenceProvider,
+    vadGate: config.vadGate,
   });
 
   return {
+    llmManager: resolvedLlmManager,
     websocket: wsHandlers.websocket,
     async fetch(req: Request, server?: Server<WsConnectionData>): Promise<Response> {
       const url = new URL(req.url);
@@ -96,6 +122,21 @@ export function createApp({ config, db, llmProvider, inferenceProvider }: AppDep
       const wsUpgrade = wsHandlers.tryUpgrade(req, url, server, corsHeaders);
       if (wsUpgrade.handled) {
         return wsUpgrade.response ?? (undefined as unknown as Response);
+      }
+
+      const systemResponse = await handleSystemRequest(
+        req,
+        url,
+        {
+          sqlite: resolvedSqlite,
+          defaultSettings: config.defaultSettings,
+          llmManager: resolvedLlmManager,
+          inferenceUrl: config.inferenceUrl,
+        },
+        corsHeaders,
+      );
+      if (systemResponse) {
+        return systemResponse;
       }
 
       const chatResponse = await handleChatRequest(req, url, db, resolvedLlmProvider, corsHeaders);

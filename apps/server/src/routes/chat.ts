@@ -1,4 +1,4 @@
-import { buildLLMMessages } from '@assistant/shared';
+import { buildLLMMessages, parseAvatarConfig } from '@assistant/shared';
 import type { AppDatabase } from '../db/client.ts';
 import {
   DomainError,
@@ -8,6 +8,7 @@ import {
   listMessagesByConversation,
   updateConversation,
 } from '../db/repositories.ts';
+import { AvatarCueParser } from '../pipeline/avatar-cue-parser.ts';
 import { LLMProviderError, type LLMProvider } from '../providers/llm.ts';
 
 interface ChatRequestBody {
@@ -116,6 +117,10 @@ export async function handleChatRequest(
     }
 
     const history = listMessagesByConversation(db, conversationId);
+    const avatarConfig = parseAvatarConfig(role.avatarConfigJson);
+    const parseAvatarCues = Boolean(
+      avatarConfig?.enabled && avatarConfig.enableExpressions !== false,
+    );
     const llmMessages = buildLLMMessages(role, history);
 
     const abortController = new AbortController();
@@ -125,6 +130,7 @@ export async function handleChatRequest(
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
         const tempId = crypto.randomUUID();
+        const cueParser = parseAvatarCues ? new AvatarCueParser() : null;
         let fullText = '';
         let persisted = false;
 
@@ -144,8 +150,30 @@ export async function handleChatRequest(
             if (abortController.signal.aborted) {
               break;
             }
-            fullText += token;
-            controller.enqueue(formatSseEvent('llm.token', { tempId, token }));
+            if (cueParser) {
+              const parsed = cueParser.push(token);
+              for (const cue of parsed.cues) {
+                controller.enqueue(formatSseEvent('avatar.cue', { tempId, ...cue }));
+              }
+              if (parsed.text) {
+                fullText += parsed.text;
+                controller.enqueue(formatSseEvent('llm.token', { tempId, token: parsed.text }));
+              }
+            } else {
+              fullText += token;
+              controller.enqueue(formatSseEvent('llm.token', { tempId, token }));
+            }
+          }
+
+          if (cueParser && !abortController.signal.aborted) {
+            const flushed = cueParser.flush();
+            for (const cue of flushed.cues) {
+              controller.enqueue(formatSseEvent('avatar.cue', { tempId, ...cue }));
+            }
+            if (flushed.text) {
+              fullText += flushed.text;
+              controller.enqueue(formatSseEvent('llm.token', { tempId, token: flushed.text }));
+            }
           }
 
           if (abortController.signal.aborted) {

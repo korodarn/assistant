@@ -8,6 +8,8 @@ export interface InferenceProviderDescriptor {
   provider: string;
   device: string;
   model?: string;
+  loaded?: boolean;
+  extra?: Record<string, unknown>;
 }
 
 export interface InferenceHealthResponse {
@@ -17,5 +19,10 @@ export interface InferenceHealthResponse {
     vad: InferenceProviderDescriptor;
     stt: InferenceProviderDescriptor;
     tts: InferenceProviderDescriptor;
+  };
+  availableProviders?: {
+    vad: string[];
+    stt: string[];
+    tts: string[];
   };
 }

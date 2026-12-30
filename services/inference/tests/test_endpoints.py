@@ -116,7 +116,7 @@ class InferenceEndpointsTests(unittest.TestCase):
         )
 
     def test_registry_builds_real_and_stub_providers(self) -> None:
-        real = build_providers(InferenceSettings())
+        real = build_providers(InferenceSettings(_env_file=None))
         self.assertEqual(real.vad.name, "silero")
         self.assertEqual(real.stt.name, "faster-whisper")
         self.assertEqual(real.tts.name, "omnivoice")

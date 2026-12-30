@@ -18,6 +18,11 @@ ml = [
   "faster-whisper>=1.1.0",
   "silero-vad>=5.1.0",
   "omnivoice>=0.1.0",
+  "pocket-tts>=4.0.1",
+  "onnx-asr>=0.13.0",
+  "kokoro>=0.9.4",
+  "misaki[en]>=0.9.4",
+  "en_core_web_sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl",
 ]
 
 [tool.uv]

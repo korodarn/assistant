@@ -41,19 +41,23 @@ describe('Seeding & Health', () => {
     expect(data).toEqual({ status: 'ok', service: 'server' });
   });
 
-  test('seeds 2 default roles idempotently', async () => {
+  test('seeds 3 default roles idempotently', async () => {
     seedDefaultRoles(ctx.db);
     const { status, data } = await json<RoleCard[]>('/api/roles');
     expect(status).toBe(200);
-    expect(data.length).toBe(2);
+    expect(data.length).toBe(3);
     expect(data.map((r) => r.id)).toEqual([
       DEFAULT_ROLE_IDS.CONCISE_ASSISTANT,
       DEFAULT_ROLE_IDS.OPEN_RP,
+      DEFAULT_ROLE_IDS.ZHUANG_FANGYI,
     ]);
     expect(data[0]?.mode).toBe('assistant');
     expect(data[0]?.brevityLevel).toBe('concise');
     expect(data[1]?.mode).toBe('rp');
     expect(data[1]?.brevityLevel).toBe('unrestricted');
+    expect(data[2]?.name).toBe('Zhuang Fangyi');
+    expect(data[2]?.voiceId).toBe('zhuang_fangyi/honorary_medal.wav');
+    expect(data[2]?.avatarConfigJson).toContain('ake:zhuang-fangyi');
   });
 });
 

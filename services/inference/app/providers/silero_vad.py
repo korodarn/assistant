@@ -1,4 +1,5 @@
 import asyncio
+import gc
 import threading
 from typing import Any
 
@@ -21,6 +22,26 @@ class SileroVADProvider(VADProvider):
         self._torch: Any = None
         self._lock = threading.Lock()
 
+    @property
+    def is_loaded(self) -> bool:
+        return self._model is not None
+
+    def unload(self) -> None:
+        with self._lock:
+            torch_mod = self._torch
+            had_model = self._model is not None
+            self._model = None
+            self._torch = None
+        if had_model:
+            gc.collect()
+            if (
+                self.device != "cpu"
+                and torch_mod is not None
+                and hasattr(torch_mod, "cuda")
+                and torch_mod.cuda.is_available()
+            ):
+                torch_mod.cuda.empty_cache()
+
     def _ensure_model(self) -> tuple[Any, Any]:
         if self._model is not None and self._torch is not None:
             return self._model, self._torch
@@ -39,11 +60,14 @@ class SileroVADProvider(VADProvider):
                 ) from exc
 
             if self.device == "cpu":
-                torch.set_num_threads(1)
-
-            model = load_silero_vad()
-            if self.device != "cpu":
-                model = model.to(self.device)
+                # Prefer ONNX Runtime on CPU so VAD runs in an isolated single-threaded
+                # session without mutating global PyTorch/OpenMP thread counts while TTS runs.
+                try:
+                    model = load_silero_vad(onnx=True)
+                except Exception:
+                    model = load_silero_vad()
+            else:
+                model = load_silero_vad().to(self.device)
 
             self._torch = torch
             self._model = model

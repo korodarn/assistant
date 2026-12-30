@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import AsyncIterator
+import gc
 import os
 import threading
 from typing import Any
@@ -25,6 +26,25 @@ class OmniVoiceTTSProvider(TTSProvider):
         self.default_voice = default_voice
         self._model: Any = None
         self._lock = threading.Lock()
+
+    @property
+    def is_loaded(self) -> bool:
+        return self._model is not None
+
+    def unload(self) -> None:
+        with self._lock:
+            had_model = self._model is not None
+            self._model = None
+        if had_model:
+            gc.collect()
+            if self.device != "cpu":
+                try:
+                    import torch
+
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+                except ImportError:
+                    pass
 
     def _ensure_model(self) -> Any:
         if self._model is not None:

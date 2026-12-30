@@ -1,6 +1,8 @@
 import {
   buildLLMMessages,
+  parseAvatarConfig,
   type ClientWsEvent,
+  type MicMode,
   type PipelineStatus,
   type ServerWsEvent,
 } from '@assistant/shared';
@@ -13,6 +15,14 @@ import {
   listMessagesByConversation,
   updateConversation,
 } from '../db/repositories.ts';
+import {
+  DISABLED_VAD_GATE,
+  analyzePcmS16le,
+  evaluateUtteranceGate,
+  formatUtteranceMetrics,
+  type VadGateConfig,
+} from '../pipeline/audio-metrics.ts';
+import { AvatarCueParser } from '../pipeline/avatar-cue-parser.ts';
 import { SentenceBuffer } from '../pipeline/sentence-buffer.ts';
 import { InferenceProviderError, type InferenceProvider } from '../providers/inference.ts';
 import { LLMProviderError, type LLMProvider } from '../providers/llm.ts';
@@ -25,12 +35,14 @@ export interface WsDependencies {
   db: AppDatabase;
   llmProvider: LLMProvider;
   inferenceProvider: InferenceProvider;
+  vadGate?: VadGateConfig;
 }
 
 interface SessionState {
   ws: ServerWebSocket<WsConnectionData>;
   conversationId: string;
   micActive: boolean;
+  micMode: MicMode;
   sampleRate: number;
   ttsEnabled: boolean;
   status: PipelineStatus;
@@ -41,6 +53,11 @@ interface SessionState {
   speechActive: boolean;
   utteranceChunks: Uint8Array[];
   utteranceBytes: number;
+  speechOnlyChunks: Uint8Array[];
+  speechWindowCount: number;
+  speechDurationMs: number;
+  vadProbSum: number;
+  vadProbMax: number;
   silenceMs: number;
   vadChain: Promise<void>;
   sttAbortController: AbortController | null;
@@ -81,6 +98,7 @@ function isAbortError(err: unknown): boolean {
 
 export function createWsHandlers(deps: WsDependencies) {
   const sessions = new WeakMap<ServerWebSocket<WsConnectionData>, SessionState>();
+  const vadGate: VadGateConfig = deps.vadGate ?? DISABLED_VAD_GATE;
 
   function sendEvent(ws: ServerWebSocket<WsConnectionData>, event: ServerWsEvent): void {
     try {
@@ -104,6 +122,11 @@ export function createWsHandlers(deps: WsDependencies) {
     session.speechActive = false;
     session.utteranceChunks = [];
     session.utteranceBytes = 0;
+    session.speechOnlyChunks = [];
+    session.speechWindowCount = 0;
+    session.speechDurationMs = 0;
+    session.vadProbSum = 0;
+    session.vadProbMax = 0;
     session.silenceMs = 0;
   }
 
@@ -202,13 +225,27 @@ export function createWsHandlers(deps: WsDependencies) {
     setStatus(session, 'thinking');
 
     const history = listMessagesByConversation(deps.db, session.conversationId);
+    const avatarConfig = parseAvatarConfig(role.avatarConfigJson);
+    const parseAvatarCues = Boolean(
+      avatarConfig?.enabled && avatarConfig.enableExpressions !== false,
+    );
     const llmMessages = buildLLMMessages(role, history);
+    const cueParser = parseAvatarCues ? new AvatarCueParser() : null;
     const sentenceBuffer = new SentenceBuffer();
 
     let fullText = '';
     let ttsSeq = 0;
     let ttsChain: Promise<void> = Promise.resolve();
     let persisted = false;
+
+    const emitCleanChunk = (cleanText: string) => {
+      if (!cleanText) return;
+      fullText += cleanText;
+      sendEvent(session.ws, { type: 'llm.token', messageId, token: cleanText });
+      for (const sentence of sentenceBuffer.push(cleanText)) {
+        enqueueTts(sentence);
+      }
+    };
 
     const enqueueTts = (sentence: string) => {
       if (!ttsEnabled || !session.ttsEnabled || !sentence.trim()) return;
@@ -256,12 +293,23 @@ export function createWsHandlers(deps: WsDependencies) {
         if (abortController.signal.aborted || session.activeTurn !== turn) {
           break;
         }
-        fullText += token;
-        sendEvent(session.ws, { type: 'llm.token', messageId, token });
-
-        for (const sentence of sentenceBuffer.push(token)) {
-          enqueueTts(sentence);
+        if (cueParser) {
+          const parsed = cueParser.push(token);
+          for (const cue of parsed.cues) {
+            sendEvent(session.ws, { type: 'avatar.cue', messageId, ...cue });
+          }
+          emitCleanChunk(parsed.text);
+        } else {
+          emitCleanChunk(token);
         }
+      }
+
+      if (cueParser && !abortController.signal.aborted && session.activeTurn === turn) {
+        const flushed = cueParser.flush();
+        for (const cue of flushed.cues) {
+          sendEvent(session.ws, { type: 'avatar.cue', messageId, ...cue });
+        }
+        emitCleanChunk(flushed.text);
       }
 
       if (abortController.signal.aborted || session.activeTurn !== turn) {
@@ -329,24 +377,66 @@ export function createWsHandlers(deps: WsDependencies) {
     }
   }
 
-  async function finalizeUtterance(session: SessionState): Promise<void> {
+  async function finalizeUtterance(
+    session: SessionState,
+    options?: { skipVadGate?: boolean },
+  ): Promise<void> {
     const minBytes = Math.floor((session.sampleRate * 2 * MIN_UTTERANCE_MS) / 1000);
     const audio = concatBytes(session.utteranceChunks);
+    const speechOnly = options?.skipVadGate ? audio : concatBytes(session.speechOnlyChunks);
+    const stats = {
+      speechWindowCount: session.speechWindowCount,
+      speechDurationMs: options?.skipVadGate
+        ? Math.round((audio.byteLength / (session.sampleRate * 2)) * 1000)
+        : Math.round(session.speechDurationMs),
+      vadProbMax: session.vadProbMax,
+      vadProbMean:
+        session.speechWindowCount > 0 ? session.vadProbSum / session.speechWindowCount : 0,
+    };
+    const fullDurationMs = Math.round((audio.byteLength / (session.sampleRate * 2)) * 1000);
+    const speechMetrics = analyzePcmS16le(speechOnly, session.sampleRate);
+
     session.speechActive = false;
     session.utteranceChunks = [];
     session.utteranceBytes = 0;
+    session.speechOnlyChunks = [];
+    session.speechWindowCount = 0;
+    session.speechDurationMs = 0;
+    session.vadProbSum = 0;
+    session.vadProbMax = 0;
     session.silenceMs = 0;
 
     if (audio.byteLength < minBytes) {
+      if (vadGate.debugLog) {
+        console.log(
+          `[ws][vad] Utterance dropped (min_bytes) | ${formatUtteranceMetrics(fullDurationMs, speechMetrics, stats)}`,
+        );
+      }
       if (!session.activeTurn) {
         setStatus(session, session.micActive ? 'listening' : 'idle');
       }
       return;
     }
 
+    if (!options?.skipVadGate) {
+      const gateResult = evaluateUtteranceGate(speechMetrics, stats, vadGate);
+      if (!gateResult.accepted) {
+        if (vadGate.debugLog) {
+          console.log(
+            `[ws][vad] Utterance dropped (${gateResult.reason}) | ${formatUtteranceMetrics(fullDurationMs, speechMetrics, stats)}`,
+          );
+        }
+        if (!session.activeTurn) {
+          setStatus(session, session.micActive ? 'listening' : 'idle');
+        }
+        return;
+      }
+    }
+
     setStatus(session, 'transcribing');
     const sttAbort = new AbortController();
     session.sttAbortController = sttAbort;
+    const sttStartedAt = performance.now();
     try {
       const stt = await deps.inferenceProvider.transcribe(
         audio,
@@ -355,7 +445,14 @@ export function createWsHandlers(deps: WsDependencies) {
       );
       if (sttAbort.signal.aborted) return;
 
+      const sttMs = Math.round(performance.now() - sttStartedAt);
       const text = stt.text.trim();
+      if (vadGate.debugLog) {
+        const modeTag = options?.skipVadGate ? 'ptt' : 'vad';
+        console.log(
+          `[ws][${modeTag}] Utterance accepted | ${formatUtteranceMetrics(fullDurationMs, speechMetrics, stats)} sttMs=${sttMs} stt=${JSON.stringify(text)}`,
+        );
+      }
       if (!text) {
         if (!session.activeTurn) {
           setStatus(session, session.micActive ? 'listening' : 'idle');
@@ -405,9 +502,11 @@ export function createWsHandlers(deps: WsDependencies) {
       if (!session.micActive && !session.speechActive) return;
 
       let isSpeech = false;
+      let probability = 0;
       try {
         const vad = await deps.inferenceProvider.detectSpeech(windowBytes, session.sampleRate);
         isSpeech = vad.isSpeech;
+        probability = vad.probability;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         const code = err instanceof InferenceProviderError ? err.code : 'VAD_ERROR';
@@ -422,6 +521,12 @@ export function createWsHandlers(deps: WsDependencies) {
       }
 
       if (isSpeech) {
+        if (vadGate.debugLog && !session.speechActive) {
+          const wMetrics = analyzePcmS16le(windowBytes, session.sampleRate);
+          console.log(
+            `[ws][vad] Onset window | prob=${probability.toFixed(2)} rms=${wMetrics.rmsDbfs.toFixed(1)}dBFS peak=${wMetrics.peakDbfs.toFixed(1)}dBFS zcr=${wMetrics.zcr.toFixed(3)}`,
+          );
+        }
         if (session.activeTurn) {
           cancelActiveTurn(session, 'barge_in');
         }
@@ -439,6 +544,13 @@ export function createWsHandlers(deps: WsDependencies) {
         }
         session.utteranceChunks.push(windowBytes);
         session.utteranceBytes += windowBytes.byteLength;
+        session.speechOnlyChunks.push(windowBytes);
+        session.speechWindowCount += 1;
+        session.speechDurationMs += windowMs;
+        session.vadProbSum += probability;
+        if (probability > session.vadProbMax) {
+          session.vadProbMax = probability;
+        }
       } else if (session.speechActive) {
         session.utteranceChunks.push(windowBytes);
         session.utteranceBytes += windowBytes.byteLength;
@@ -454,6 +566,13 @@ export function createWsHandlers(deps: WsDependencies) {
 
   function handleAudioBytes(session: SessionState, chunk: Uint8Array): void {
     if (!session.micActive || chunk.byteLength === 0) return;
+
+    if (session.micMode === 'ptt') {
+      session.speechActive = true;
+      session.utteranceChunks.push(chunk);
+      session.utteranceBytes += chunk.byteLength;
+      return;
+    }
 
     session.pendingVadChunks.push(chunk);
     session.pendingVadBytes += chunk.byteLength;
@@ -481,6 +600,7 @@ export function createWsHandlers(deps: WsDependencies) {
           cancelActiveTurn(session, 'barge_in');
         }
         session.micActive = true;
+        session.micMode = event.mode === 'ptt' ? 'ptt' : 'vad';
         session.sampleRate =
           Number.isFinite(event.sampleRate) && event.sampleRate >= 8000 ? event.sampleRate : 16000;
         if (event.ttsEnabled !== undefined) {
@@ -491,6 +611,7 @@ export function createWsHandlers(deps: WsDependencies) {
         break;
       }
       case 'mic.stop': {
+        const wasPtt = session.micMode === 'ptt';
         session.micActive = false;
         const leftover =
           session.pendingVadBytes > 0 ? concatBytes(session.pendingVadChunks) : null;
@@ -503,7 +624,7 @@ export function createWsHandlers(deps: WsDependencies) {
             session.utteranceBytes += leftover.byteLength;
           }
           if (session.speechActive && session.utteranceBytes > 0) {
-            await finalizeUtterance(session);
+            await finalizeUtterance(session, wasPtt ? { skipVadGate: true } : undefined);
           } else {
             resetAudioBuffers(session);
             if (!session.activeTurn) {
@@ -541,6 +662,14 @@ export function createWsHandlers(deps: WsDependencies) {
           messageId: persisted.messageId,
           text: persisted.text,
         });
+        void runAssistantTurn(session, ttsEnabled);
+        break;
+      }
+      case 'turn.regenerate': {
+        if (session.activeTurn) {
+          cancelActiveTurn(session, 'user_stop');
+        }
+        const ttsEnabled = event.ttsEnabled ?? session.ttsEnabled;
         void runAssistantTurn(session, ttsEnabled);
         break;
       }
@@ -606,6 +735,7 @@ export function createWsHandlers(deps: WsDependencies) {
           ws,
           conversationId: ws.data.conversationId,
           micActive: false,
+          micMode: 'vad',
           sampleRate: 16000,
           ttsEnabled: true,
           status: 'idle',
@@ -616,6 +746,11 @@ export function createWsHandlers(deps: WsDependencies) {
           speechActive: false,
           utteranceChunks: [],
           utteranceBytes: 0,
+          speechOnlyChunks: [],
+          speechWindowCount: 0,
+          speechDurationMs: 0,
+          vadProbSum: 0,
+          vadProbMax: 0,
           silenceMs: 0,
           vadChain: Promise.resolve(),
           sttAbortController: null,

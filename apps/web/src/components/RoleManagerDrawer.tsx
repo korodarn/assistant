@@ -1,16 +1,19 @@
 import { For, Show, createSignal } from 'solid-js';
-import type {
-  BrevityLevel,
-  CreateRoleInput,
-  RoleCard,
-  RoleMode,
-  UpdateRoleInput,
+import {
+  parseAvatarConfig,
+  type BrevityLevel,
+  type CreateRoleInput,
+  type RoleCard,
+  type RoleMode,
+  type UpdateRoleInput,
+  type VoiceCatalogResponse,
 } from '@assistant/shared';
 
 interface RoleManagerDrawerProps {
   isOpen: boolean;
   roles: RoleCard[];
   activeRoleId: string | null;
+  voices?: VoiceCatalogResponse;
   onClose: () => void;
   onSelectRole: (roleId: string) => Promise<void>;
   onCreateRole: (input: CreateRoleInput) => Promise<RoleCard>;
@@ -25,6 +28,9 @@ export function RoleManagerDrawer(props: RoleManagerDrawerProps) {
   const [brevityLevel, setBrevityLevel] = createSignal<BrevityLevel>('concise');
   const [systemPrompt, setSystemPrompt] = createSignal('');
   const [voiceId, setVoiceId] = createSignal('');
+  const [avatarEnabled, setAvatarEnabled] = createSignal(false);
+  const [avatarCharacterId, setAvatarCharacterId] = createSignal('ake:zhuang-fangyi');
+  const [avatarExpressions, setAvatarExpressions] = createSignal(true);
   const [errorMsg, setErrorMsg] = createSignal<string | null>(null);
   const [submitting, setSubmitting] = createSignal(false);
 
@@ -35,6 +41,9 @@ export function RoleManagerDrawer(props: RoleManagerDrawerProps) {
     setBrevityLevel('concise');
     setSystemPrompt('');
     setVoiceId('');
+    setAvatarEnabled(false);
+    setAvatarCharacterId('ake:zhuang-fangyi');
+    setAvatarExpressions(true);
     setErrorMsg(null);
   };
 
@@ -45,6 +54,10 @@ export function RoleManagerDrawer(props: RoleManagerDrawerProps) {
     setBrevityLevel(role.brevityLevel);
     setSystemPrompt(role.systemPrompt);
     setVoiceId(role.voiceId ?? '');
+    const parsedAvatar = parseAvatarConfig(role.avatarConfigJson);
+    setAvatarEnabled(Boolean(parsedAvatar?.enabled));
+    setAvatarCharacterId(parsedAvatar?.characterId ?? 'ake:zhuang-fangyi');
+    setAvatarExpressions(parsedAvatar?.enableExpressions !== false);
     setErrorMsg(null);
   };
 
@@ -68,6 +81,15 @@ export function RoleManagerDrawer(props: RoleManagerDrawerProps) {
     try {
       const targetId = editingId();
       const normalizedVoice = voiceId().trim() || null;
+      const charId = avatarCharacterId().trim() || 'ake:zhuang-fangyi';
+      const avatarConfigJson = avatarEnabled()
+        ? JSON.stringify({
+            enabled: true,
+            characterId: charId,
+            enableExpressions: avatarExpressions(),
+            enableLipSync: true,
+          })
+        : null;
 
       if (targetId === 'new') {
         await props.onCreateRole({
@@ -76,6 +98,7 @@ export function RoleManagerDrawer(props: RoleManagerDrawerProps) {
           brevityLevel: brevityLevel(),
           systemPrompt: systemPrompt(),
           voiceId: normalizedVoice,
+          avatarConfigJson,
         });
       } else if (targetId) {
         await props.onUpdateRole(targetId, {
@@ -84,6 +107,7 @@ export function RoleManagerDrawer(props: RoleManagerDrawerProps) {
           brevityLevel: brevityLevel(),
           systemPrompt: systemPrompt(),
           voiceId: normalizedVoice,
+          avatarConfigJson,
         });
       }
       setEditingId(null);
@@ -204,15 +228,61 @@ export function RoleManagerDrawer(props: RoleManagerDrawerProps) {
 
                 <div>
                   <label class="block text-xs font-medium text-zinc-400 mb-1">
-                    Voice ID (optional, Phase 1 TTS)
+                    Voice ID (optional)
                   </label>
                   <input
                     type="text"
+                    list="role-voice-options"
                     value={voiceId()}
                     onInput={(e) => setVoiceId(e.currentTarget.value)}
-                    placeholder="default"
+                    placeholder="zhuang_fangyi/honorary_medal.wav or af_heart"
                     class="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-sm text-zinc-100 focus:border-emerald-500 focus:outline-none"
                   />
+                  <datalist id="role-voice-options">
+                    <For each={props.voices?.pocketVoices ?? []}>
+                      {(v) => <option value={v.id}>{v.label}</option>}
+                    </For>
+                    <For each={props.voices?.kokoroVoices ?? []}>
+                      {(v) => <option value={v.id}>{v.label}</option>}
+                    </For>
+                  </datalist>
+                </div>
+
+                <div class="space-y-2 rounded-lg border border-zinc-800 bg-zinc-950/60 p-3">
+                  <label class="flex items-center gap-2 text-xs font-medium text-zinc-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={avatarEnabled()}
+                      onChange={(e) => setAvatarEnabled(e.currentTarget.checked)}
+                      class="rounded border-zinc-600 bg-zinc-900 text-emerald-500"
+                    />
+                    Enable 3D Avatar for this role
+                  </label>
+                  <Show when={avatarEnabled()}>
+                    <div class="space-y-2 pt-1">
+                      <div>
+                        <label class="block text-[11px] font-medium text-zinc-400 mb-1">
+                          Character ID
+                        </label>
+                        <input
+                          type="text"
+                          value={avatarCharacterId()}
+                          onInput={(e) => setAvatarCharacterId(e.currentTarget.value)}
+                          placeholder="ake:zhuang-fangyi"
+                          class="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
+                        />
+                      </div>
+                      <label class="flex items-center gap-2 text-[11px] text-zinc-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={avatarExpressions()}
+                          onChange={(e) => setAvatarExpressions(e.currentTarget.checked)}
+                          class="rounded border-zinc-600 bg-zinc-900 text-emerald-500"
+                        />
+                        Allow LLM expression &amp; gesture cues
+                      </label>
+                    </div>
+                  </Show>
                 </div>
 
                 <div>

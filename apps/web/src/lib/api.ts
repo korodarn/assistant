@@ -1,12 +1,20 @@
 import type {
+  AppRuntimeSettings,
+  AudioRuntimeConfig,
+  AvatarCuePayload,
   Conversation,
   CreateConversationInput,
   CreateRoleInput,
+  HardwareStats,
+  LlmActivateRequest,
+  LlmCatalogResponse,
+  LlmRuntimeConfig,
   Message,
   RoleCard,
   TruncateMessagesResult,
   UpdateConversationInput,
   UpdateRoleInput,
+  VoiceCatalogResponse,
 } from '@assistant/shared';
 
 const SERVER_URL = (import.meta.env.VITE_SERVER_URL ?? 'http://127.0.0.1:3001').replace(/\/+$/, '');
@@ -147,6 +155,7 @@ export interface StreamChatCallbacks {
   onUserMessage?: (message: Message) => void;
   onStart?: (tempId: string) => void;
   onToken?: (tempId: string, token: string) => void;
+  onAvatarCue?: (cue: AvatarCuePayload) => void;
   onDone?: (tempId: string, message: Message) => void;
   onError?: (err: { code: string; message: string; stage?: string }) => void;
 }
@@ -214,6 +223,16 @@ export async function streamChat(
       case 'llm.token':
         callbacks.onToken?.(payload.tempId as string, payload.token as string);
         break;
+      case 'avatar.cue':
+        callbacks.onAvatarCue?.({
+          messageId: typeof payload.messageId === 'string' ? payload.messageId : undefined,
+          expression: payload.expression as AvatarCuePayload['expression'],
+          expressionWeight:
+            typeof payload.expressionWeight === 'number' ? payload.expressionWeight : undefined,
+          gesture: payload.gesture as AvatarCuePayload['gesture'],
+          durationMs: typeof payload.durationMs === 'number' ? payload.durationMs : undefined,
+        });
+        break;
       case 'llm.done':
         callbacks.onDone?.(payload.tempId as string, payload.message as Message);
         break;
@@ -247,4 +266,73 @@ export async function streamChat(
   } finally {
     reader.releaseLock();
   }
+}
+
+// ---------------------------------------------------------------------------
+// System / Hardware / Model Config
+// ---------------------------------------------------------------------------
+
+export function fetchHardwareStats(): Promise<HardwareStats> {
+  return requestJson<HardwareStats>('/api/system/hardware');
+}
+
+export function fetchRuntimeSettings(): Promise<AppRuntimeSettings> {
+  return requestJson<AppRuntimeSettings>('/api/system/settings');
+}
+
+export function saveRuntimeSettings(
+  partial: Partial<AppRuntimeSettings>,
+): Promise<AppRuntimeSettings> {
+  return requestJson<AppRuntimeSettings>('/api/system/settings', {
+    method: 'PATCH',
+    body: JSON.stringify(partial),
+  });
+}
+
+export function fetchLlmCatalog(): Promise<LlmCatalogResponse> {
+  return requestJson<LlmCatalogResponse>('/api/system/llm/catalog');
+}
+
+export function activateLlm(
+  req: LlmActivateRequest,
+): Promise<{ active: LlmRuntimeConfig; catalog: LlmCatalogResponse }> {
+  return requestJson<{ active: LlmRuntimeConfig; catalog: LlmCatalogResponse }>(
+    '/api/system/llm/activate',
+    {
+      method: 'POST',
+      body: JSON.stringify(req),
+    },
+  );
+}
+
+export function unloadLlms(): Promise<{ ok: boolean; catalog: LlmCatalogResponse }> {
+  return requestJson<{ ok: boolean; catalog: LlmCatalogResponse }>('/api/system/llm/unload', {
+    method: 'POST',
+  });
+}
+
+export function fetchAudioStatus(): Promise<unknown> {
+  return requestJson<unknown>('/api/system/audio/status');
+}
+
+export function configureAudio(
+  audio: AudioRuntimeConfig,
+): Promise<{ audio: AudioRuntimeConfig; health: unknown }> {
+  return requestJson<{ audio: AudioRuntimeConfig; health: unknown }>(
+    '/api/system/audio/configure',
+    {
+      method: 'POST',
+      body: JSON.stringify(audio),
+    },
+  );
+}
+
+export function unloadAudio(): Promise<unknown> {
+  return requestJson<unknown>('/api/system/audio/unload', {
+    method: 'POST',
+  });
+}
+
+export function fetchVoices(): Promise<VoiceCatalogResponse> {
+  return requestJson<VoiceCatalogResponse>('/api/system/voices');
 }

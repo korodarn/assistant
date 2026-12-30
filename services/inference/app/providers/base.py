@@ -33,6 +33,16 @@ class VADProvider(ABC):
     name: str
     device: str
 
+    @property
+    def is_loaded(self) -> bool:
+        return False
+
+    def unload(self) -> None:
+        pass
+
+    def descriptor_extra(self) -> dict[str, object]:
+        return {}
+
     @abstractmethod
     async def detect_speech(self, audio_bytes: bytes, sample_rate: int = 16000) -> VADResult:
         """Analyze PCM/WAV audio bytes and return speech detection result."""
@@ -42,6 +52,16 @@ class STTProvider(ABC):
     name: str
     device: str
     model: str
+
+    @property
+    def is_loaded(self) -> bool:
+        return False
+
+    def unload(self) -> None:
+        pass
+
+    def descriptor_extra(self) -> dict[str, object]:
+        return {}
 
     @abstractmethod
     async def transcribe(
@@ -57,6 +77,16 @@ class TTSProvider(ABC):
     name: str
     device: str
     sample_rate: int
+
+    @property
+    def is_loaded(self) -> bool:
+        return False
+
+    def unload(self) -> None:
+        pass
+
+    def descriptor_extra(self) -> dict[str, object]:
+        return {}
 
     @abstractmethod
     async def synthesize_stream(

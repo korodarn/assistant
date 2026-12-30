@@ -1,15 +1,21 @@
 import type { Message, MessageSender } from './messages.ts';
-import type { BrevityLevel, RoleCard } from './roles.ts';
+import { parseAvatarConfig, type BrevityLevel, type RoleCard } from './roles.ts';
 
 export interface PromptBuildOptions {
-  /** Whether to allow OmniVoice non-verbal tags (e.g., [laughter], [sigh]) in RP mode. Defaults to true. */
+  /** Whether to allow non-verbal tags (e.g., [laughter], [sigh]) in RP mode. Defaults to true. */
   enableNonVerbalTags?: boolean;
+  /** Whether to append 3D avatar expression/gesture cue guidance when the role has an avatar enabled. Defaults to true. */
+  enableAvatarCues?: boolean;
 }
 
 export interface LLMMessageDTO {
   role: MessageSender;
   content: string;
 }
+
+type PromptRoleInput = Pick<RoleCard, 'mode' | 'systemPrompt' | 'brevityLevel'> & {
+  avatarConfigJson?: string | null;
+};
 
 const BREVITY_GUIDANCE: Record<BrevityLevel, string | null> = {
   concise:
@@ -22,12 +28,20 @@ const BREVITY_GUIDANCE: Record<BrevityLevel, string | null> = {
 const RP_NON_VERBAL_GUIDANCE =
   'Voice expression: When natural for the scene, you may include expressive non-verbal cues such as [laughter] or [sigh].';
 
+const AVATAR_CUE_GUIDANCE = [
+  'Avatar presence: You have a visible 3D animated avatar on screen beside the chat that can mirror your emotions and subtle body language.',
+  'When genuinely warranted by your reply, you may include inline cue tags (stripped from chat and speech automatically) using only these exact names:',
+  '- Expressions: neutral, happy, shy, surprised, wink, angry, sad',
+  '- Gestures: nod, shake_head, wave_r, ponder, laugh_forward, laugh_back',
+  'Format: [expr:happy], [gesture:nod], or [expr:shy gesture:nod] (optional weight like [expr:happy:0.8]). Place cues at the start of a reply or right where the mood shifts. Use them sparingly and naturally, and never mention or explain these tags in your text.',
+].join('\n');
+
 /**
- * Assembles the final system prompt for a Role Card, applying brevity guardrails
- * or RP expression hints according to the role's mode and brevity level.
+ * Assembles the final system prompt for a Role Card, applying brevity guardrails,
+ * RP expression hints, and avatar cue instructions according to the role configuration.
  */
 export function buildRoleSystemPrompt(
-  role: Pick<RoleCard, 'mode' | 'systemPrompt' | 'brevityLevel'>,
+  role: PromptRoleInput,
   options: PromptBuildOptions = {},
 ): string {
   const parts: string[] = [];
@@ -46,6 +60,14 @@ export function buildRoleSystemPrompt(
     parts.push(RP_NON_VERBAL_GUIDANCE);
   }
 
+  const allowAvatarCues = options.enableAvatarCues ?? true;
+  if (allowAvatarCues) {
+    const avatarConfig = parseAvatarConfig(role.avatarConfigJson);
+    if (avatarConfig?.enabled && avatarConfig.enableExpressions !== false) {
+      parts.push(AVATAR_CUE_GUIDANCE);
+    }
+  }
+
   return parts.join('\n\n');
 }
 
@@ -54,7 +76,7 @@ export function buildRoleSystemPrompt(
  * from a Role Card and persisted conversation history.
  */
 export function buildLLMMessages(
-  role: Pick<RoleCard, 'mode' | 'systemPrompt' | 'brevityLevel'>,
+  role: PromptRoleInput,
   history: ReadonlyArray<Pick<Message, 'sender' | 'content'>>,
   options: PromptBuildOptions = {},
 ): LLMMessageDTO[] {
